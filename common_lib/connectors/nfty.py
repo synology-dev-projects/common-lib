@@ -21,9 +21,10 @@ def send_ntfy_notification(endpoint:str
 
     endpoint_url = f"{endpoint}/{topic}"
 
-    # HTTP Headers define the notification's appearance and behavior
+    # HTTP Headers must be latin-1 encodable; strip non-latin-1 characters (use Tags for emojis)
+    safe_title = str(title).encode("latin-1", errors="ignore").decode("latin-1").strip() or "Notification"
     headers = {
-        'Title': title,
+        'Title': safe_title,
         'Priority': str(priority),
     }
 

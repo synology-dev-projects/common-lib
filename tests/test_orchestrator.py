@@ -289,7 +289,15 @@ def test_executor_dry_run(memory_db):
     )
     assert dry_plan["dry_run"] is True
     from common_lib.orchestration import get_registered_dag
-    assert len(dry_plan["plan"]) == len(get_registered_dag())
+    enabled_dag = {k: v for k, v in get_registered_dag().items() if v.get("enabled", True)}
+    assert len(dry_plan["plan"]) == len(enabled_dag)
     assert dry_plan["plan"][0]["planned_action"] == "EXECUTE"
-    snapshot_step = next(p for p in dry_plan["plan"] if p["pipeline_name"] == "gexdex_snapshot")
+    # Verify blocked dependency logic explicitly via --only gexdex_snapshot
+    snapshot_plan = run_dag_cycle(
+        memory_db,
+        session_date,
+        only_pipeline="gexdex_snapshot",
+        dry_run=True,
+    )
+    snapshot_step = next(p for p in snapshot_plan["plan"] if p["pipeline_name"] == "gexdex_snapshot")
     assert "BLOCKED" in snapshot_step["planned_action"]

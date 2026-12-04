@@ -197,14 +197,19 @@ def execute_single_pipeline(
     err_msg = str(last_error)
     record_run_failure(engine, run_id, err_msg, metadata={"duration_sec": duration, "attempts": max_retries})
     
-    # Send NTFY Priority 5 alert on fatal pipeline crash
+    # Send NTFY Priority 5 alert on fatal pipeline crash (including active downstream skipped jobs)
     try:
         from common_lib.connectors.alerts import dispatch_pipeline_failure_alert
+        active_downstream = [
+            d for d in get_downstream_dependencies(pipeline_name, dag=dag)
+            if dag.get(d, {}).get("enabled", True)
+        ]
         dispatch_pipeline_failure_alert(
             pipeline_name=pipeline_name,
             error=err_msg,
             session_date=session_date,
             details=f"Failed after {max_retries} attempts.",
+            skipped_downstream=active_downstream,
             priority=5
         )
     except Exception as alert_ex:
@@ -251,7 +256,7 @@ def run_dag_cycle(
         downstream = get_downstream_dependencies(from_pipeline, dag=dag)
         target_pipelines = [from_pipeline] + downstream
     else:
-        target_pipelines = full_order
+        target_pipelines = [name for name in full_order if dag.get(name, {}).get("enabled", True)]
 
     current_statuses = get_all_pipeline_statuses(engine, session_date)
 

@@ -43,6 +43,7 @@ PIPELINE_DAG: Dict[str, Dict[str, Any]] = {
         "target_tables": ["gexdex_snapshot"],
         "timeout_sec": 600,
         "display_name": "GEX/DEX Snapshot",
+        "enabled": False,
     },
     "market_confluence": {
         "upstream": ["unusual_option_flow", "gexdex_snapshot"],
@@ -51,6 +52,7 @@ PIPELINE_DAG: Dict[str, Dict[str, Any]] = {
         "target_tables": ["daily_confluence_scans", "daily_confluence_summary"],
         "timeout_sec": 600,
         "display_name": "Market Confluence Radar",
+        "enabled": False,
     },
 }
 
@@ -129,7 +131,10 @@ def get_registered_dag(force_refresh: bool = False) -> Dict[str, Dict[str, Any]]
         discovered = discover_pipeline_manifests()
         if discovered:
             discovered_dag = build_dag_from_manifests(discovered)
-            combined.update(discovered_dag)
+            for name, meta in discovered_dag.items():
+                if PIPELINE_DAG.get(name, {}).get("enabled") is False:
+                    meta["enabled"] = False
+                combined[name] = meta
     except Exception as e:
         logger.warning(f"Error during dynamic manifest discovery: {e}")
 

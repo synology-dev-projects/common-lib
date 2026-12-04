@@ -7,7 +7,7 @@ exception, rate limit crash, or unhandled system failure. Includes zero-config r
 import os
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Any
+from typing import Optional, Any, List
 
 logger = logging.getLogger("quant.common_lib.alerts")
 
@@ -38,6 +38,15 @@ def resolve_ntfy_endpoint(config: Optional[Any] = None) -> str:
     if not endpoint:
         endpoint = os.getenv("NTFY_ENDPOINT", "").strip()
 
+    if not endpoint and config is None:
+        try:
+            from common_lib.config.main_config import load_config
+            loaded_cfg = load_config()
+            if loaded_cfg and getattr(loaded_cfg, "ntfy_endpoint", None):
+                endpoint = str(loaded_cfg.ntfy_endpoint).strip()
+        except Exception:
+            pass
+
     if not endpoint:
         endpoint = "https://richntfynotifier.synology.me"
 
@@ -54,6 +63,7 @@ def dispatch_pipeline_failure_alert(
     error: Any,
     session_date: Optional[Any] = None,
     details: Optional[str] = None,
+    skipped_downstream: Optional[List[str]] = None,
     config: Optional[Any] = None,
     priority: int = 5,
     tags: str = "rotating_light,skull,error",
@@ -73,13 +83,19 @@ def dispatch_pipeline_failure_alert(
         if len(error_msg) > 400:
             error_msg = error_msg[:397] + "..."
 
+        skipped_str = (
+            f"\nSkipped Downstream: {', '.join(skipped_downstream)}"
+            if skipped_downstream
+            else ""
+        )
         extra_details = f"\nDetails:\n{details[:400]}" if details else ""
 
-        title = f"🚨 PIPELINE FAILURE: {pipeline_name}"
+        title = f"PIPELINE FAILURE: {pipeline_name}"
         message = (
             f"Pipeline '{pipeline_name}' failed at {ts_str}.\n"
             f"{session_str}"
             f"Error: {error_msg}"
+            f"{skipped_str}"
             f"{extra_details}"
         )
 
