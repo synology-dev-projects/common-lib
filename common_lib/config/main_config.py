@@ -63,9 +63,9 @@ class MainConfig(BaseSettings):
     te_option_flow_url: str = "https://flow.tradingedge.club"
     te_login_gate: str = "https://tools.tradingedge.club/login"
     te_option_login_gate: str = "https://flow.tradingedge.club/Login.aspx?ReturnUrl=%2fdefault.aspx"
-    te_email: SecretStr = Field(default=SecretStr("rachard.vo@gmail.com"), alias="TE_EMAIL")
-    te_pass: SecretStr = Field(default=SecretStr("4354GoGo!!"), alias="TE_PASS")
-    te_flow_passcode: SecretStr = Field(default=SecretStr("GoWithTheFlow"), alias="TE_FLOW_PASSCODE")
+    te_email: SecretStr | None = Field(default=None, alias="TE_EMAIL")
+    te_pass: SecretStr | None = Field(default=None, alias="TE_PASS")
+    te_flow_passcode: SecretStr | None = Field(default=None, alias="TE_FLOW_PASSCODE")
 
     # --- NFTY --- #
     ntfy_endpoint : str = Field(...)

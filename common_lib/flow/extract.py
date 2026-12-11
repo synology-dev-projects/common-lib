@@ -25,7 +25,10 @@ def get_authenticated_flow_session(config: MainConfig) -> requests.Session:
     if hasattr(config, "te_flow_passcode") and getattr(config, "te_flow_passcode", None):
         flow_passcode = config.te_flow_passcode.get_secret_value() if hasattr(config.te_flow_passcode, "get_secret_value") else str(config.te_flow_passcode)
     else:
-        flow_passcode = "GoWithTheFlow"
+        flow_passcode = None
+
+    if not flow_passcode:
+        raise RuntimeError("Missing TE_FLOW_PASSCODE in environment/.env.")
     
     r_get = session.get(login_url, timeout=15)
     soup = BeautifulSoup(r_get.text, "html.parser")
