@@ -163,4 +163,6 @@ def transform_flow_records(raw_records: List[Dict[str, Any]], net_score: Optiona
         rows.append(row_dict)
         
     df = pd.DataFrame(rows)
+    if not df.empty and "flow_id" in df.columns:
+        df = df.drop_duplicates(subset=["flow_id"], keep="last").reset_index(drop=True)
     return df

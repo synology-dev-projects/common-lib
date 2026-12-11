@@ -138,6 +138,10 @@ def write_to_postgres_upsert(
     pk_cols = [p.lower() for p in pks]
 
     df_clean = _lowercase_col_df(df.copy())
+    if pk_cols:
+        valid_pks = [c for c in pk_cols if c in df_clean.columns]
+        if valid_pks:
+            df_clean = df_clean.drop_duplicates(subset=valid_pks, keep="last")
     engine = _get_postgres_engine(config)
 
     meta = sa.MetaData()
