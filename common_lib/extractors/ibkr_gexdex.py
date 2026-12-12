@@ -446,7 +446,8 @@ def fetch_gex_dex_payload(
                             oi_val = _get_open_interest(t, right)
                             has_oi = oi_val is not None
 
-                        if has_greeks and has_oi:
+                        has_px = _is_valid_float(getattr(t, "close", None)) and float(getattr(t, "close", 0.0)) > 0.0
+                        if has_oi and (has_greeks or (allow_partial_greeks and has_px)):
                             ready_count += 1
 
                     if ready_count >= threshold_needed:
