@@ -1,11 +1,24 @@
 import logging
 import math
 import re
+import time
 from typing import Dict, Tuple, Optional, Any
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+try:
+    from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+except ImportError:
+    def retry(*args, **kwargs):
+        def _decorator(fn):
+            return fn
+        return _decorator
+    def stop_after_attempt(*args, **kwargs): return None
+    def wait_exponential(*args, **kwargs): return None
+    def retry_if_exception_type(*args, **kwargs): return None
 
 logger = logging.getLogger("quant.connectors.cboe_oi")
+
+_CBOE_BLOCKED_UNTIL: float = 0.0
+_CBOE_403_COOLDOWN_SEC: float = 900.0
 
 # OSI Option Symbol Regex (e.g. AMKR261030C00040000, SPXW261030P05800000, _SPX261030C05800000)
 OSI_OPTION_REGEX = re.compile(r"^[_A-Za-z0-9]+?(\d{6})([CP])(\d{8})$")
@@ -46,6 +59,10 @@ def fetch_cboe_delayed_data(symbol: str) -> Dict[Tuple[str, float, str], Dict[st
     
     If the endpoint is unreachable, returns an empty dict to allow graceful fallback.
     """
+    global _CBOE_BLOCKED_UNTIL
+    if time.monotonic() < _CBOE_BLOCKED_UNTIL:
+        return {}
+
     sym = symbol.upper().strip()
     url_candidates = [
         f"https://cdn.cboe.com/api/global/delayed_quotes/options/{sym}.json"
@@ -64,7 +81,10 @@ def fetch_cboe_delayed_data(symbol: str) -> Dict[Tuple[str, float, str], Dict[st
         try:
             resp = requests.get(url, headers=headers, timeout=(5.0, 15.0))
             if resp.status_code != 200:
-                logger.debug(f"CBOE delayed data request to {url} returned HTTP {resp.status_code}")
+                logger.warning(f"CBOE delayed data request to {url} returned HTTP {resp.status_code}")
+                if resp.status_code == 403:
+                    _CBOE_BLOCKED_UNTIL = time.monotonic() + _CBOE_403_COOLDOWN_SEC
+                    break
                 continue
 
             payload = resp.json()

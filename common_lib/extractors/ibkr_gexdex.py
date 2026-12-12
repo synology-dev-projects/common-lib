@@ -76,6 +76,17 @@ def _get_open_interest(ticker_obj: Ticker, right: str) -> Optional[float]:
     return None
 
 
+def _extract_ibkr_greeks(ticker_obj: Any) -> Optional[Any]:
+    """Returns the first IBKR tick Greek container with valid gamma and delta."""
+    if not ticker_obj:
+        return None
+    for attr in ("modelGreeks", "lastGreeks", "bidGreeks", "askGreeks"):
+        g = getattr(ticker_obj, attr, None)
+        if g is not None and _is_valid_float(getattr(g, "gamma", None)) and _is_valid_float(getattr(g, "delta", None)):
+            return g
+    return getattr(ticker_obj, "modelGreeks", None)
+
+
 def fetch_gex_dex_payload(
     ib: IB,
     symbol: str,
@@ -85,8 +96,12 @@ def fetch_gex_dex_payload(
     batch_size: int = 40,
     batch_timeout: float = 8.0,
     min_dte: int = 0,
-    max_dte: int = 30
-) -> dict:
+    max_dte: int = 30,
+    use_cboe: bool = True,
+    allow_partial_greeks: bool = False,
+    prefer_standard_fridays: bool = False,
+    return_contracts: bool = False,
+) -> Any:
     """
     Fetches an options chain snapshot from Interactive Brokers for a single underlying ticker
     using ib_async with strict pacing (<50 msgs/sec), smart early-exit polling, and error 1100/1102
@@ -111,23 +126,19 @@ def fetch_gex_dex_payload(
     # Pre-fetch official OCC open interest and delayed settlement Greeks from CBOE (Gritli pattern)
     cboe_delayed_data: Dict[Tuple[str, float, str], Dict[str, Any]] = {}
     cboe_oi: Dict[Tuple[str, float, str], float] = {}
-    try:
-        cboe_delayed_data = fetch_cboe_delayed_data(sym)
-    except Exception as e:
-        logger.warning(f"Could not load CBOE delayed market data for {sym}: {e}")
-        cboe_delayed_data = {}
-
-    if cboe_delayed_data:
-        cboe_oi = {
-            k: v["open_interest"]
-            for k, v in cboe_delayed_data.items()
-            if v.get("open_interest") is not None
-        }
-    else:
+    if use_cboe:
         try:
-            cboe_oi = fetch_cboe_open_interest(sym)
-        except Exception:
-            cboe_oi = {}
+            cboe_delayed_data = fetch_cboe_delayed_data(sym)
+        except Exception as e:
+            logger.warning(f"Could not load CBOE delayed market data for {sym}: {e}")
+            cboe_delayed_data = {}
+
+        if cboe_delayed_data:
+            cboe_oi = {
+                k: v["open_interest"]
+                for k, v in cboe_delayed_data.items()
+                if v.get("open_interest") is not None
+            }
 
     from common_lib.calculators.gexdex import GexDexCalculator
 
@@ -243,10 +254,22 @@ def fetch_gex_dex_payload(
             except (ValueError, TypeError):
                 continue
 
-        selected_expirations = valid_expirations[:max_expirations]
+        if prefer_standard_fridays and len(valid_expirations) > max_expirations:
+            fridays = [
+                exp_s for exp_s in valid_expirations
+                if datetime.strptime(exp_s, "%Y%m%d").date().weekday() == 4
+            ]
+            if len(fridays) >= max_expirations:
+                selected_expirations = fridays[:max_expirations]
+            else:
+                extras = [e for e in valid_expirations if e not in fridays]
+                selected_expirations = sorted(fridays + extras[: max_expirations - len(fridays)])
+        else:
+            selected_expirations = valid_expirations[:max_expirations]
         if not selected_expirations:
             logger.error(f"No valid future expirations found for {sym}.")
-            return GexDexCalculator().calculate([], spot_price or 1.0, sym, today)
+            empty_payload = GexDexCalculator().calculate([], spot_price or 1.0, sym, today)
+            return (empty_payload, []) if return_contracts else empty_payload
 
         # Filter standard strikes
         standard_strikes = [
@@ -360,7 +383,7 @@ def fetch_gex_dex_payload(
                             continue
 
                         # Check Greeks and Open Interest
-                        mg = getattr(t, "modelGreeks", None)
+                        mg = _extract_ibkr_greeks(t)
                         key = (exp, float(strike), right)
                         cboe_entry = cboe_delayed_data.get(key)
                         has_greeks = (
@@ -395,7 +418,7 @@ def fetch_gex_dex_payload(
                     key = (exp, float(strike), right)
                     cboe_entry = cboe_delayed_data.get(key)
 
-                    mg = getattr(t, "modelGreeks", None) if t else None
+                    mg = _extract_ibkr_greeks(t) if t else None
                     # Greeks precedence: IBKR real live streaming ticks first, then CBOE official exchange settlement Greeks
                     gamma_val = float(mg.gamma) if (mg and _is_valid_float(mg.gamma)) else (cboe_entry.get("gamma") if cboe_entry else None)
                     delta_val = float(mg.delta) if (mg and _is_valid_float(mg.delta)) else (cboe_entry.get("delta") if cboe_entry else None)
@@ -444,14 +467,24 @@ def fetch_gex_dex_payload(
         # ----------------------------------------------------------------------
         # 6. Calculate GEX/DEX Distribution matching TradingEdge Schema
         # ----------------------------------------------------------------------
+        calc_records = extracted_records
+        if allow_partial_greeks:
+            calc_records = [
+                rec for rec in extracted_records
+                if rec.gamma is not None and not math.isnan(rec.gamma)
+                and rec.delta is not None and not math.isnan(rec.delta)
+            ]
+            if not calc_records:
+                raise RuntimeError(f"IBKR returned 0 contracts with valid Greeks for {sym}.")
+
         calc = GexDexCalculator()
         payload = calc.calculate(
-            contracts=extracted_records,
+            contracts=calc_records,
             spot_price=spot_price or 1.0,
             ticker=sym,
             target_date=today
         )
-        return payload
+        return (payload, calc_records) if return_contracts else payload
 
     finally:
         # Detach error event handler
