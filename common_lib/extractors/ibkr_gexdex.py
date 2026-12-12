@@ -259,11 +259,13 @@ def fetch_gex_dex_payload(
                 exp_s for exp_s in valid_expirations
                 if datetime.strptime(exp_s, "%Y%m%d").date().weekday() == 4
             ]
-            if len(fridays) >= max_expirations:
-                selected_expirations = fridays[:max_expirations]
+            pool = fridays if len(fridays) >= max_expirations else valid_expirations
+            if len(pool) > max_expirations:
+                step = (len(pool) - 1) / max(1, max_expirations - 1)
+                selected_expirations = [pool[int(round(i * step))] for i in range(max_expirations)]
             else:
-                extras = [e for e in valid_expirations if e not in fridays]
-                selected_expirations = sorted(fridays + extras[: max_expirations - len(fridays)])
+                extras = [e for e in valid_expirations if e not in pool]
+                selected_expirations = sorted(pool + extras[: max_expirations - len(pool)])
         else:
             selected_expirations = valid_expirations[:max_expirations]
         if not selected_expirations:
@@ -469,13 +471,22 @@ def fetch_gex_dex_payload(
         # ----------------------------------------------------------------------
         calc_records = extracted_records
         if allow_partial_greeks:
-            calc_records = [
-                rec for rec in extracted_records
-                if rec.gamma is not None and not math.isnan(rec.gamma)
-                and rec.delta is not None and not math.isnan(rec.delta)
-            ]
+            from common_lib.calculators.gexdex import bsm_delta_gamma
+            ref_spot = spot_price if spot_price > 0.0 else 1.0
+            repaired_records: List[OptionContractRecord] = []
+            for rec in extracted_records:
+                if rec.gamma is not None and not math.isnan(rec.gamma) and rec.delta is not None and not math.isnan(rec.delta):
+                    repaired_records.append(rec)
+                elif (rec.open_interest or 0) > 0 and ref_spot > 0.0:
+                    tau = max(1e-5, float(max(0, rec.dte)) / 365.0)
+                    vol = float(rec.implied_vol) if (rec.implied_vol and rec.implied_vol > 0.01) else 0.20
+                    c_d, p_d, g_val = bsm_delta_gamma(ref_spot, float(rec.strike), tau, vol)
+                    rec.delta = c_d if rec.right == "C" else p_d
+                    rec.gamma = g_val
+                    repaired_records.append(rec)
+            calc_records = repaired_records
             if not calc_records:
-                raise RuntimeError(f"IBKR returned 0 contracts with valid Greeks for {sym}.")
+                raise RuntimeError(f"IBKR returned 0 contracts with valid Greeks or Open Interest for {sym}.")
 
         calc = GexDexCalculator()
         payload = calc.calculate(
