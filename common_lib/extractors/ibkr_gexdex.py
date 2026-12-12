@@ -87,6 +87,40 @@ def _extract_ibkr_greeks(ticker_obj: Any) -> Optional[Any]:
     return getattr(ticker_obj, "modelGreeks", None)
 
 
+def _bsm_option_price(spot: float, strike: float, tau: float, vol: float, right: str, r: float = 0.045, q: float = 0.013) -> float:
+    """Analytical Black-Scholes-Merton option price (pure Python, zero scipy)."""
+    if tau <= 1e-5 or vol <= 1e-4 or spot <= 1e-4 or strike <= 1e-4:
+        return max(0.0, spot - strike) if right == "C" else max(0.0, strike - spot)
+    sqrt_tau = math.sqrt(tau)
+    d1 = (math.log(spot / strike) + (r - q + 0.5 * vol * vol) * tau) / (vol * sqrt_tau)
+    d2 = d1 - vol * sqrt_tau
+    nd1 = 0.5 * (1.0 + math.erf(d1 / math.sqrt(2.0)))
+    nd2 = 0.5 * (1.0 + math.erf(d2 / math.sqrt(2.0)))
+    df_q = math.exp(-q * tau)
+    df_r = math.exp(-r * tau)
+    if right == "C":
+        return max(0.0, spot * df_q * nd1 - strike * df_r * nd2)
+    return max(0.0, strike * df_r * (1.0 - nd2) - spot * df_q * (1.0 - nd1))
+
+
+def _solve_implied_vol(market_price: float, spot: float, strike: float, tau: float, right: str) -> Optional[float]:
+    """Fast 20-iteration bisection BSM implied volatility solver (pure Python)."""
+    if market_price <= 0.01 or spot <= 0.0 or strike <= 0.0 or tau <= 1e-5:
+        return None
+    intrinsic = max(0.0, spot - strike) if right == "C" else max(0.0, strike - spot)
+    if market_price <= intrinsic + 1e-4:
+        return None
+    lo, hi = 0.05, 3.0
+    for _ in range(20):
+        mid = 0.5 * (lo + hi)
+        px = _bsm_option_price(spot, strike, tau, mid, right)
+        if px < market_price:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def fetch_gex_dex_payload(
     ib: IB,
     symbol: str,
@@ -101,6 +135,7 @@ def fetch_gex_dex_payload(
     allow_partial_greeks: bool = False,
     prefer_standard_fridays: bool = False,
     return_contracts: bool = False,
+    spot_override: Optional[float] = None,
 ) -> Any:
     """
     Fetches an options chain snapshot from Interactive Brokers for a single underlying ticker
@@ -184,6 +219,7 @@ def fetch_gex_dex_payload(
             underlying = qualified_und[0]
 
         spot_price = 0.0
+        has_live_spot = False
         mkt_ticker = ib.reqMktData(underlying, "", False, False)
         start_spot = datetime.now()
         while (datetime.now() - start_spot).total_seconds() < 4.0:
@@ -191,17 +227,25 @@ def fetch_gex_dex_payload(
             mp = getattr(mkt_ticker, "marketPrice", lambda: None)()
             if _is_valid_float(mp) and mp > 0.0:
                 spot_price = float(mp)
+                has_live_spot = True
                 break
-            for attr in ("last", "close", "bid", "ask"):
+            for attr in ("last", "bid", "ask"):
                 val = getattr(mkt_ticker, attr, None)
                 if _is_valid_float(val) and val > 0.0:
                     spot_price = float(val)
+                    has_live_spot = True
                     break
-            if spot_price > 0.0:
+            if has_live_spot:
                 break
+            close_val = getattr(mkt_ticker, "close", None)
+            if _is_valid_float(close_val) and close_val > 0.0:
+                spot_price = float(close_val)
 
         ib.cancelMktData(underlying)
         ib.sleep(0.025)
+
+        if not has_live_spot and spot_override and float(spot_override) > 0.0:
+            spot_price = float(spot_override)
 
         if spot_price <= 0.0:
             logger.warning(f"Unable to resolve spot price for {sym}. Attempting contract selection with fallback.")
@@ -428,6 +472,18 @@ def fetch_gex_dex_payload(
                     vega_val = float(mg.vega) if (mg and _is_valid_float(mg.vega)) else (cboe_entry.get("vega") if cboe_entry else None)
                     theta_val = float(mg.theta) if (mg and _is_valid_float(mg.theta)) else (cboe_entry.get("theta") if cboe_entry else None)
                     und_p = float(mg.undPrice) if (mg and _is_valid_float(mg.undPrice)) else spot_price
+
+                    if iv_val is None and allow_partial_greeks and t is not None and spot_price > 0.0:
+                        opt_px = None
+                        for px_attr in ("last", "close"):
+                            pv = getattr(t, px_attr, None)
+                            if _is_valid_float(pv) and float(pv) > 0.01:
+                                opt_px = float(pv)
+                                break
+                        if opt_px is not None:
+                            solved_iv = _solve_implied_vol(opt_px, spot_price, float(strike), max(1e-5, float(max(0, dte)) / 365.0), right)
+                            if solved_iv is not None:
+                                iv_val = solved_iv
 
                     if spot_price <= 0.0 and und_p > 0.0:
                         spot_price = und_p
