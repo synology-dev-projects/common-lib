@@ -1,9 +1,13 @@
 import logging
 import math
 import time as time_mod
+from contextlib import nullcontext
 from datetime import date, datetime, time, timezone
 from zoneinfo import ZoneInfo
-from typing import List, Dict, Any, Optional, Set, Sequence, Tuple
+from typing import List, Dict, Any, Optional, Set, Sequence, Tuple, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from common_lib.utility.request_telemetry import RequestTelemetry
 
 try:
     from ib_async import IB, Stock, Index, Option, Contract, Ticker
@@ -136,6 +140,7 @@ def fetch_gex_dex_payload(
     prefer_standard_fridays: bool = False,
     return_contracts: bool = False,
     spot_override: Optional[float] = None,
+    telemetry: Optional["RequestTelemetry"] = None,
 ) -> Any:
     """
     Fetches an options chain snapshot from Interactive Brokers for a single underlying ticker
@@ -156,17 +161,21 @@ def fetch_gex_dex_payload(
     is_index = sym in INDEX_SYMBOLS
     today = date.today()
 
+    def _stage(name: str):
+        return telemetry.stage(name) if telemetry is not None else nullcontext()
+
     pacer = TokenBucketPacer(rate=45.0, capacity=10.0)
 
     # Pre-fetch official OCC open interest and delayed settlement Greeks from CBOE (Gritli pattern)
     cboe_delayed_data: Dict[Tuple[str, float, str], Dict[str, Any]] = {}
     cboe_oi: Dict[Tuple[str, float, str], float] = {}
     if use_cboe:
-        try:
-            cboe_delayed_data = fetch_cboe_delayed_data(sym)
-        except Exception as e:
-            logger.warning(f"Could not load CBOE delayed market data for {sym}: {e}")
-            cboe_delayed_data = {}
+        with _stage("ibkr_cboe_prefetch"):
+            try:
+                cboe_delayed_data = fetch_cboe_delayed_data(sym)
+            except Exception as e:
+                logger.warning(f"Could not load CBOE delayed market data for {sym}: {e}")
+                cboe_delayed_data = {}
 
         if cboe_delayed_data:
             cboe_oi = {
@@ -208,44 +217,49 @@ def fetch_gex_dex_payload(
         # ----------------------------------------------------------------------
         # 2. Qualify Underlying & Resolve Spot Price
         # ----------------------------------------------------------------------
-        wait_if_paused()
-        if is_index:
-            underlying = Index(sym, "CBOE", "USD")
-        else:
-            underlying = Stock(sym, "SMART", "USD")
+        with _stage("ibkr_spot"):
+            wait_if_paused()
+            if is_index:
+                underlying = Index(sym, "CBOE", "USD")
+            else:
+                underlying = Stock(sym, "SMART", "USD")
 
-        qualified_und = ib.qualifyContracts(underlying)
-        if qualified_und:
-            underlying = qualified_und[0]
+            qualified_und = ib.qualifyContracts(underlying)
+            if qualified_und:
+                underlying = qualified_und[0]
 
-        spot_price = 0.0
-        has_live_spot = False
-        mkt_ticker = ib.reqMktData(underlying, "", False, False)
-        start_spot = datetime.now()
-        while (datetime.now() - start_spot).total_seconds() < 4.0:
-            ib.sleep(0.1)
-            mp = getattr(mkt_ticker, "marketPrice", lambda: None)()
-            if _is_valid_float(mp) and mp > 0.0:
-                spot_price = float(mp)
-                has_live_spot = True
-                break
-            for attr in ("last", "bid", "ask"):
-                val = getattr(mkt_ticker, attr, None)
-                if _is_valid_float(val) and val > 0.0:
-                    spot_price = float(val)
+            spot_price = 0.0
+            has_live_spot = False
+            mkt_ticker = ib.reqMktData(underlying, "", False, False)
+            start_spot = datetime.now()
+            while (datetime.now() - start_spot).total_seconds() < 4.0:
+                ib.sleep(0.1)
+                mp = getattr(mkt_ticker, "marketPrice", lambda: None)()
+                if _is_valid_float(mp) and mp > 0.0:
+                    spot_price = float(mp)
                     has_live_spot = True
                     break
-            if has_live_spot:
-                break
-            close_val = getattr(mkt_ticker, "close", None)
-            if _is_valid_float(close_val) and close_val > 0.0:
-                spot_price = float(close_val)
+                for attr in ("last", "bid", "ask"):
+                    val = getattr(mkt_ticker, attr, None)
+                    if _is_valid_float(val) and val > 0.0:
+                        spot_price = float(val)
+                        has_live_spot = True
+                        break
+                if has_live_spot:
+                    break
+                close_val = getattr(mkt_ticker, "close", None)
+                if _is_valid_float(close_val) and close_val > 0.0:
+                    spot_price = float(close_val)
 
-        ib.cancelMktData(underlying)
-        ib.sleep(0.025)
+            ib.cancelMktData(underlying)
+            ib.sleep(0.025)
 
-        if not has_live_spot and spot_override and float(spot_override) > 0.0:
-            spot_price = float(spot_override)
+            spot_source = "live" if has_live_spot else ("close" if spot_price > 0.0 else "none")
+            if not has_live_spot and spot_override and float(spot_override) > 0.0:
+                spot_price = float(spot_override)
+                spot_source = "override"
+            if telemetry is not None:
+                telemetry.set_meta("spot_source", spot_source)
 
         if spot_price <= 0.0:
             logger.warning(f"Unable to resolve spot price for {sym}. Attempting contract selection with fallback.")
@@ -253,95 +267,100 @@ def fetch_gex_dex_payload(
         # ----------------------------------------------------------------------
         # 3. Retrieve Option Chains and Filter Expirations & Strikes
         # ----------------------------------------------------------------------
-        wait_if_paused()
-        chains = ib.reqSecDefOptParams(
-            underlying.symbol,
-            "",
-            underlying.secType,
-            underlying.conId
-        )
+        with _stage("ibkr_chain_params"):
+            wait_if_paused()
+            chains = ib.reqSecDefOptParams(
+                underlying.symbol,
+                "",
+                underlying.secType,
+                underlying.conId
+            )
 
-        if not chains:
-            logger.error(f"No option chains returned from IBKR for {sym}.")
-            return GexDexCalculator().calculate([], spot_price or 1.0, sym, today)
+            if not chains:
+                logger.error(f"No option chains returned from IBKR for {sym}.")
+                return GexDexCalculator().calculate([], spot_price or 1.0, sym, today)
 
-        # Select preferred SMART chain
-        preferred_chains = []
-        for ch in chains:
-            if getattr(ch, "tradingClass", None) and ch.tradingClass != sym and not is_index:
-                continue
-            if is_index:
-                if ch.exchange in ("SMART", "CBOE"):
-                    preferred_chains.append(ch)
-            else:
-                if ch.exchange == "SMART":
-                    preferred_chains.append(ch)
-
-        if not preferred_chains:
-            preferred_chains = chains
-
-        chain = preferred_chains[0]
-
-        # Filter valid standard expirations chronologically (within [min_dte, max_dte])
-        valid_expirations: List[str] = []
-        now_et = datetime.now(ZoneInfo("America/New_York"))
-        for exp_str in sorted(chain.expirations):
-            try:
-                exp_dt = datetime.strptime(exp_str, "%Y%m%d").date()
-                dte = (exp_dt - today).days
-                if dte < min_dte or dte > max_dte:
+            # Select preferred SMART chain
+            preferred_chains = []
+            for ch in chains:
+                if getattr(ch, "tradingClass", None) and ch.tradingClass != sym and not is_index:
                     continue
-                # If dte == 0 and market closed (>= 16:00 ET), contract has expired
-                if dte == 0 and now_et.time() >= time(16, 0):
+                if is_index:
+                    if ch.exchange in ("SMART", "CBOE"):
+                        preferred_chains.append(ch)
+                else:
+                    if ch.exchange == "SMART":
+                        preferred_chains.append(ch)
+
+            if not preferred_chains:
+                preferred_chains = chains
+
+            chain = preferred_chains[0]
+
+            # Filter valid standard expirations chronologically (within [min_dte, max_dte])
+            valid_expirations: List[str] = []
+            now_et = datetime.now(ZoneInfo("America/New_York"))
+            for exp_str in sorted(chain.expirations):
+                try:
+                    exp_dt = datetime.strptime(exp_str, "%Y%m%d").date()
+                    dte = (exp_dt - today).days
+                    if dte < min_dte or dte > max_dte:
+                        continue
+                    # If dte == 0 and market closed (>= 16:00 ET), contract has expired
+                    if dte == 0 and now_et.time() >= time(16, 0):
+                        continue
+                    valid_expirations.append(exp_str)
+                except (ValueError, TypeError):
                     continue
-                valid_expirations.append(exp_str)
-            except (ValueError, TypeError):
-                continue
 
-        if prefer_standard_fridays and len(valid_expirations) > max_expirations:
-            fridays = [
-                exp_s for exp_s in valid_expirations
-                if datetime.strptime(exp_s, "%Y%m%d").date().weekday() == 4
-            ]
-            pool = fridays if len(fridays) >= max_expirations else valid_expirations
-            if len(pool) > max_expirations:
-                step = (len(pool) - 1) / max(1, max_expirations - 1)
-                selected_expirations = [pool[int(round(i * step))] for i in range(max_expirations)]
+            if prefer_standard_fridays and len(valid_expirations) > max_expirations:
+                fridays = [
+                    exp_s for exp_s in valid_expirations
+                    if datetime.strptime(exp_s, "%Y%m%d").date().weekday() == 4
+                ]
+                pool = fridays if len(fridays) >= max_expirations else valid_expirations
+                if len(pool) > max_expirations:
+                    step = (len(pool) - 1) / max(1, max_expirations - 1)
+                    selected_expirations = [pool[int(round(i * step))] for i in range(max_expirations)]
+                else:
+                    extras = [e for e in valid_expirations if e not in pool]
+                    selected_expirations = sorted(pool + extras[: max_expirations - len(pool)])
             else:
-                extras = [e for e in valid_expirations if e not in pool]
-                selected_expirations = sorted(pool + extras[: max_expirations - len(pool)])
-        else:
-            selected_expirations = valid_expirations[:max_expirations]
-        if not selected_expirations:
-            logger.error(f"No valid future expirations found for {sym}.")
-            empty_payload = GexDexCalculator().calculate([], spot_price or 1.0, sym, today)
-            return (empty_payload, []) if return_contracts else empty_payload
+                selected_expirations = valid_expirations[:max_expirations]
+            if not selected_expirations:
+                logger.error(f"No valid future expirations found for {sym}.")
+                empty_payload = GexDexCalculator().calculate([], spot_price or 1.0, sym, today)
+                return (empty_payload, []) if return_contracts else empty_payload
 
-        # Filter standard strikes
-        standard_strikes = [
-            float(s) for s in chain.strikes
-            if round(float(s) * 2.0, 4) == int(round(float(s) * 2.0, 4))
-        ]
-        if not standard_strikes:
-            standard_strikes = [float(s) for s in chain.strikes]
-
-        standard_strikes = sorted(set(standard_strikes))
-
-        # Strike selection logic
-        if min_strike > 0 and max_strike >= min_strike:
-            selected_strikes = [
-                s for s in standard_strikes
-                if float(min_strike) <= s <= float(max_strike)
+            # Filter standard strikes
+            standard_strikes = [
+                float(s) for s in chain.strikes
+                if round(float(s) * 2.0, 4) == int(round(float(s) * 2.0, 4))
             ]
-            if not selected_strikes and standard_strikes:
-                # If exact strike not in standard list, search closest
-                closest = min(standard_strikes, key=lambda s: abs(s - min_strike))
-                if abs(closest - min_strike) <= 0.5:
-                    selected_strikes = [closest]
-        else:
-            ref_price = spot_price if spot_price > 0.0 else standard_strikes[len(standard_strikes) // 2]
-            sorted_by_dist = sorted(standard_strikes, key=lambda s: abs(s - ref_price))
-            selected_strikes = sorted(sorted_by_dist[:25])
+            if not standard_strikes:
+                standard_strikes = [float(s) for s in chain.strikes]
+
+            standard_strikes = sorted(set(standard_strikes))
+
+            # Strike selection logic
+            if min_strike > 0 and max_strike >= min_strike:
+                selected_strikes = [
+                    s for s in standard_strikes
+                    if float(min_strike) <= s <= float(max_strike)
+                ]
+                if not selected_strikes and standard_strikes:
+                    # If exact strike not in standard list, search closest
+                    closest = min(standard_strikes, key=lambda s: abs(s - min_strike))
+                    if abs(closest - min_strike) <= 0.5:
+                        selected_strikes = [closest]
+            else:
+                ref_price = spot_price if spot_price > 0.0 else standard_strikes[len(standard_strikes) // 2]
+                sorted_by_dist = sorted(standard_strikes, key=lambda s: abs(s - ref_price))
+                selected_strikes = sorted(sorted_by_dist[:25])
+
+            if telemetry is not None:
+                telemetry.set_meta("expirations_count", len(selected_expirations))
+                telemetry.set_meta("strikes_count", len(selected_strikes))
 
         logger.info(
             f"Configured {sym} extraction: {len(selected_expirations)} expirations {selected_expirations}, "
@@ -372,23 +391,28 @@ def fetch_gex_dex_payload(
                     all_contracts.append((opt, exp, right, strike, dte))
 
         # Qualify in chunks of at most 40 contracts
-        qual_chunk_size = 40
-        for i in range(0, len(all_contracts), qual_chunk_size):
-            wait_if_paused()
-            chunk_opts = [item[0] for item in all_contracts[i:i + qual_chunk_size]]
-            try:
-                ib.qualifyContracts(*chunk_opts)
-            except Exception as q_err:
-                logger.debug(f"Contract qualification notice: {q_err}")
-            ib.sleep(0.05)
+        if telemetry is not None:
+            telemetry.set_meta("contracts_built", len(all_contracts))
+        with _stage("ibkr_qualify"):
+            qual_chunk_size = 40
+            for i in range(0, len(all_contracts), qual_chunk_size):
+                wait_if_paused()
+                chunk_opts = [item[0] for item in all_contracts[i:i + qual_chunk_size]]
+                try:
+                    ib.qualifyContracts(*chunk_opts)
+                except Exception as q_err:
+                    logger.debug(f"Contract qualification notice: {q_err}")
+                ib.sleep(0.05)
 
-        # Filter to successfully qualified contracts only (if qualification populated conId)
-        qualified = [
-            item for item in all_contracts
-            if getattr(item[0], "conId", 0) and item[0].conId > 0
-        ]
-        if qualified:
-            all_contracts = qualified
+            # Filter to successfully qualified contracts only (if qualification populated conId)
+            qualified = [
+                item for item in all_contracts
+                if getattr(item[0], "conId", 0) and item[0].conId > 0
+            ]
+            if qualified:
+                all_contracts = qualified
+        if telemetry is not None:
+            telemetry.set_meta("contracts_qualified", len(all_contracts))
 
         # ----------------------------------------------------------------------
         # 5. Stream Market Data in Batches of batch_size with Early-Exit & Pacing
@@ -398,6 +422,10 @@ def fetch_gex_dex_payload(
             all_contracts[i:i + batch_size]
             for i in range(0, len(all_contracts), batch_size)
         ]
+        if telemetry is not None:
+            telemetry.set_meta("chunks_total", len(chunks))
+            telemetry.set_meta("chunks_early_exit", 0)
+            telemetry.set_meta("chunks_timed_out", 0)
 
         for chunk_idx, chunk in enumerate(chunks, start=1):
             wait_if_paused()
@@ -406,56 +434,63 @@ def fetch_gex_dex_payload(
 
             try:
                 # Subscribe with genericTickList="100,101,106" and snapshot=False, token bucket pacing
-                for item in chunk:
-                    contract = item[0]
-                    pacer.wait(ib)
-                    t = ib.reqMktData(contract, genericTickList="100,101,106", snapshot=False)
-                    active_subscriptions.append((contract, item))
-                    ticker_map[id(contract)] = t
+                with _stage("ibkr_stream_subscribe"):
+                    for item in chunk:
+                        contract = item[0]
+                        pacer.wait(ib)
+                        t = ib.reqMktData(contract, genericTickList="100,101,106", snapshot=False)
+                        active_subscriptions.append((contract, item))
+                        ticker_map[id(contract)] = t
 
                 # Smart Early-Exit Polling loop (poll every 0.2s up to batch_timeout)
-                start_poll = datetime.now()
-                threshold_needed = len(chunk)
+                chunk_early_exited = False
+                with _stage("ibkr_stream_poll"):
+                    start_poll = datetime.now()
+                    threshold_needed = len(chunk)
 
-                while (datetime.now() - start_poll).total_seconds() < batch_timeout:
-                    wait_if_paused()
-                    ib.sleep(0.2)
+                    while (datetime.now() - start_poll).total_seconds() < batch_timeout:
+                        wait_if_paused()
+                        ib.sleep(0.2)
 
-                    ready_count = 0
-                    for contract, item in active_subscriptions:
-                        _, exp, right, strike, _ = item
-                        t = ticker_map.get(id(contract))
-                        if not t:
-                            continue
+                        ready_count = 0
+                        for contract, item in active_subscriptions:
+                            _, exp, right, strike, _ = item
+                            t = ticker_map.get(id(contract))
+                            if not t:
+                                continue
 
-                        # Check Greeks and Open Interest
-                        mg = _extract_ibkr_greeks(t)
-                        key = (exp, float(strike), right)
-                        cboe_entry = cboe_delayed_data.get(key)
-                        has_greeks = (
-                            (mg is not None and
-                             _is_valid_float(getattr(mg, "gamma", None)) and
-                             _is_valid_float(getattr(mg, "delta", None))) or
-                            (cboe_entry is not None and
-                             cboe_entry.get("gamma") is not None and
-                             cboe_entry.get("delta") is not None)
-                        )
-                        if (cboe_entry and cboe_entry.get("open_interest") is not None) or (key in cboe_oi):
-                            has_oi = True
-                        else:
-                            oi_val = _get_open_interest(t, right)
-                            has_oi = oi_val is not None
+                            # Check Greeks and Open Interest
+                            mg = _extract_ibkr_greeks(t)
+                            key = (exp, float(strike), right)
+                            cboe_entry = cboe_delayed_data.get(key)
+                            has_greeks = (
+                                (mg is not None and
+                                 _is_valid_float(getattr(mg, "gamma", None)) and
+                                 _is_valid_float(getattr(mg, "delta", None))) or
+                                (cboe_entry is not None and
+                                 cboe_entry.get("gamma") is not None and
+                                 cboe_entry.get("delta") is not None)
+                            )
+                            if (cboe_entry and cboe_entry.get("open_interest") is not None) or (key in cboe_oi):
+                                has_oi = True
+                            else:
+                                oi_val = _get_open_interest(t, right)
+                                has_oi = oi_val is not None
 
-                        has_px = _is_valid_float(getattr(t, "close", None)) and float(getattr(t, "close", 0.0)) > 0.0
-                        if has_oi and (has_greeks or (allow_partial_greeks and has_px)):
-                            ready_count += 1
+                            has_px = _is_valid_float(getattr(t, "close", None)) and float(getattr(t, "close", 0.0)) > 0.0
+                            if has_oi and (has_greeks or (allow_partial_greeks and has_px)):
+                                ready_count += 1
 
-                    if ready_count >= threshold_needed:
-                        logger.debug(
-                            f"Early exit: Chunk {chunk_idx}/{len(chunks)} reached 100% ({ready_count}/{len(chunk)}) "
-                            f"ready in {(datetime.now() - start_poll).total_seconds():.2f}s."
-                        )
-                        break
+                        if ready_count >= threshold_needed:
+                            chunk_early_exited = True
+                            logger.debug(
+                                f"Early exit: Chunk {chunk_idx}/{len(chunks)} reached 100% ({ready_count}/{len(chunk)}) "
+                                f"ready in {(datetime.now() - start_poll).total_seconds():.2f}s."
+                            )
+                            break
+
+                if telemetry is not None:
+                    telemetry.inc_meta("chunks_early_exit" if chunk_early_exited else "chunks_timed_out", 1)
 
 
                 # Extract records from completed batch
@@ -516,42 +551,44 @@ def fetch_gex_dex_payload(
 
             finally:
                 # Cancel market data with token bucket pacing
-                for contract, _ in active_subscriptions:
-                    try:
-                        pacer.wait(ib)
-                        ib.cancelMktData(contract)
-                    except Exception as c_err:
-                        logger.debug(f"Cancel market data notice: {c_err}")
+                with _stage("ibkr_stream_cancel"):
+                    for contract, _ in active_subscriptions:
+                        try:
+                            pacer.wait(ib)
+                            ib.cancelMktData(contract)
+                        except Exception as c_err:
+                            logger.debug(f"Cancel market data notice: {c_err}")
 
         # ----------------------------------------------------------------------
         # 6. Calculate GEX/DEX Distribution matching TradingEdge Schema
         # ----------------------------------------------------------------------
-        calc_records = extracted_records
-        if allow_partial_greeks:
-            from common_lib.calculators.gexdex import bsm_delta_gamma
-            ref_spot = spot_price if spot_price > 0.0 else 1.0
-            repaired_records: List[OptionContractRecord] = []
-            for rec in extracted_records:
-                if rec.gamma is not None and not math.isnan(rec.gamma) and rec.delta is not None and not math.isnan(rec.delta):
-                    repaired_records.append(rec)
-                elif (rec.open_interest or 0) > 0 and ref_spot > 0.0:
-                    tau = max(1e-5, float(max(0, rec.dte)) / 365.0)
-                    vol = float(rec.implied_vol) if (rec.implied_vol and rec.implied_vol > 0.01) else 0.20
-                    c_d, p_d, g_val = bsm_delta_gamma(ref_spot, float(rec.strike), tau, vol)
-                    rec.delta = c_d if rec.right == "C" else p_d
-                    rec.gamma = g_val
-                    repaired_records.append(rec)
-            calc_records = repaired_records
-            if not calc_records:
-                raise RuntimeError(f"IBKR returned 0 contracts with valid Greeks or Open Interest for {sym}.")
+        with _stage("ibkr_gex_calc"):
+            calc_records = extracted_records
+            if allow_partial_greeks:
+                from common_lib.calculators.gexdex import bsm_delta_gamma
+                ref_spot = spot_price if spot_price > 0.0 else 1.0
+                repaired_records: List[OptionContractRecord] = []
+                for rec in extracted_records:
+                    if rec.gamma is not None and not math.isnan(rec.gamma) and rec.delta is not None and not math.isnan(rec.delta):
+                        repaired_records.append(rec)
+                    elif (rec.open_interest or 0) > 0 and ref_spot > 0.0:
+                        tau = max(1e-5, float(max(0, rec.dte)) / 365.0)
+                        vol = float(rec.implied_vol) if (rec.implied_vol and rec.implied_vol > 0.01) else 0.20
+                        c_d, p_d, g_val = bsm_delta_gamma(ref_spot, float(rec.strike), tau, vol)
+                        rec.delta = c_d if rec.right == "C" else p_d
+                        rec.gamma = g_val
+                        repaired_records.append(rec)
+                calc_records = repaired_records
+                if not calc_records:
+                    raise RuntimeError(f"IBKR returned 0 contracts with valid Greeks or Open Interest for {sym}.")
 
-        calc = GexDexCalculator()
-        payload = calc.calculate(
-            contracts=calc_records,
-            spot_price=spot_price or 1.0,
-            ticker=sym,
-            target_date=today
-        )
+            calc = GexDexCalculator()
+            payload = calc.calculate(
+                contracts=calc_records,
+                spot_price=spot_price or 1.0,
+                ticker=sym,
+                target_date=today
+            )
         return (payload, calc_records) if return_contracts else payload
 
     finally:
