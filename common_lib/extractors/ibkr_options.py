@@ -47,6 +47,7 @@ class OptionContractRecord:
     vega: Optional[float] = None
     theta: Optional[float] = None
     und_price: Optional[float] = None
+    con_id: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {

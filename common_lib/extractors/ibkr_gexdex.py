@@ -41,6 +41,30 @@ def clear_conid_cache() -> None:
         _CONID_CACHE_DATE = ""
 
 
+def seed_conid_cache(
+    symbol: str,
+    entries: Dict[Tuple[str, float, str], Optional[int]],
+    date_iso: Optional[str] = None,
+) -> int:
+    """Pre-populates the daily conId cache from persisted DB rows."""
+    global _CONID_CACHE_DATE
+    if not entries:
+        return 0
+    sym = symbol.upper().strip()
+    today_iso = date_iso or date.today().isoformat()
+    seeded = 0
+    with _CONID_CACHE_LOCK:
+        if _CONID_CACHE_DATE != today_iso:
+            _CONID_CACHE.clear()
+            _CONID_CACHE_DATE = today_iso
+        for (exp, strike, right), cid in entries.items():
+            ckey = (today_iso, sym, str(exp), float(strike), str(right).upper()[:1])
+            if ckey not in _CONID_CACHE and cid and int(cid) > 0:
+                _CONID_CACHE[ckey] = int(cid)
+                seeded += 1
+    return seeded
+
+
 class TokenBucketPacer:
     """
     Token bucket rate limiter enforcing IBKR's 50 msgs/sec limit with burst capacity (Gritli pattern).
@@ -181,7 +205,7 @@ def fetch_gex_dex_payload(
     def _stage(name: str):
         return telemetry.stage(name) if telemetry is not None else nullcontext()
 
-    pacer = TokenBucketPacer(rate=45.0, capacity=10.0)
+    pacer = TokenBucketPacer(rate=45.0, capacity=40.0)
 
     # Pre-fetch official OCC open interest and delayed settlement Greeks from CBOE (Gritli pattern)
     cboe_delayed_data: Dict[Tuple[str, float, str], Dict[str, Any]] = {}
@@ -627,7 +651,8 @@ def fetch_gex_dex_payload(
                         gamma=gamma_val,
                         vega=vega_val,
                         theta=theta_val,
-                        und_price=und_p
+                        und_price=und_p,
+                        con_id=int(getattr(contract, "conId", 0) or 0) or None,
                     )
                     extracted_records.append(record)
 

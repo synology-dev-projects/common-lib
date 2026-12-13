@@ -7,6 +7,7 @@ import pytest
 from common_lib.extractors.ibkr_gexdex import (
     clear_conid_cache,
     fetch_gex_dex_payload,
+    seed_conid_cache,
 )
 from common_lib.utility.request_telemetry import RequestTelemetry, TelemetryStore
 
@@ -174,3 +175,23 @@ def test_fast_spot_exit_with_override():
     entry = t.finish(status="ok", source="ibkr_gateway", emit_log=False)
     assert entry["metadata"]["spot_source"] == "override"
     assert entry["stages"]["ibkr_spot"] < 1000.0
+
+
+def test_seed_conid_cache_avoids_option_qualification_on_cold_start():
+    exp_str = (date.today() + timedelta(days=7)).strftime("%Y%m%d")
+    ib = _make_mock_ib([500.0], exp_str)
+    seeded = seed_conid_cache("SPY", {(exp_str, 500.0, "C"): 7001, (exp_str, 500.0, "P"): 7002})
+    assert seeded == 2
+
+    store = TelemetryStore(maxlen=10)
+    t = RequestTelemetry(operation="ibkr_gexdex", subject="SPY", store=store)
+    payload, contracts = fetch_gex_dex_payload(
+        ib=ib, symbol="SPY", max_expirations=1, max_dte=30,
+        use_cboe=False, batch_timeout=1.0, return_contracts=True, telemetry=t,
+    )
+    entry = t.finish(status="ok", source="ibkr_gateway", emit_log=False)
+    assert payload["ticker"] == "SPY"
+    assert entry["metadata"]["conid_cache_hits"] == 2
+    assert entry["metadata"]["conid_cache_misses"] == 0
+    assert ib.qualifyContracts.call_count == 1  # underlying only, 0 option qualification RPCs
+    assert all(c.con_id in (7001, 7002) for c in contracts)
