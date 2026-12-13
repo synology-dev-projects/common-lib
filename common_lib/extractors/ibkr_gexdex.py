@@ -1,5 +1,6 @@
 import logging
 import math
+import threading
 import time as time_mod
 from contextlib import nullcontext
 from datetime import date, datetime, time, timezone
@@ -25,6 +26,19 @@ from common_lib.connectors.cboe_oi import fetch_cboe_open_interest, fetch_cboe_d
 logger = logging.getLogger("quant.extractors.ibkr_gexdex")
 
 INDEX_SYMBOLS: Set[str] = {"SPX", "NDX", "RUT", "VIX", "DJX"}
+
+# Daily thread-safe contract conId cache: (date_iso, symbol, exp, strike, right) -> Optional[int]
+_CONID_CACHE_LOCK = threading.Lock()
+_CONID_CACHE_DATE: str = ""
+_CONID_CACHE: Dict[Tuple[str, str, str, float, str], Optional[int]] = {}
+
+
+def clear_conid_cache() -> None:
+    """Clears the in-memory daily option conId cache."""
+    global _CONID_CACHE_DATE
+    with _CONID_CACHE_LOCK:
+        _CONID_CACHE.clear()
+        _CONID_CACHE_DATE = ""
 
 
 class TokenBucketPacer:
@@ -131,7 +145,7 @@ def fetch_gex_dex_payload(
     min_strike: int = 0,
     max_strike: int = 0,
     max_expirations: int = 2,
-    batch_size: int = 40,
+    batch_size: int = 80,
     batch_timeout: float = 8.0,
     min_dte: int = 0,
     max_dte: int = 30,
@@ -141,6 +155,9 @@ def fetch_gex_dex_payload(
     return_contracts: bool = False,
     spot_override: Optional[float] = None,
     telemetry: Optional["RequestTelemetry"] = None,
+    early_exit_quorum: float = 0.90,
+    stall_timeout: float = 0.8,
+    fail_fast_empty_chunk: bool = True,
 ) -> Any:
     """
     Fetches an options chain snapshot from Interactive Brokers for a single underlying ticker
@@ -230,9 +247,11 @@ def fetch_gex_dex_payload(
 
             spot_price = 0.0
             has_live_spot = False
+            has_override = bool(spot_override and float(spot_override) > 0.0)
+            spot_timeout = 0.6 if has_override else 4.0
             mkt_ticker = ib.reqMktData(underlying, "", False, False)
-            start_spot = datetime.now()
-            while (datetime.now() - start_spot).total_seconds() < 4.0:
+            start_spot = time_mod.monotonic()
+            while (time_mod.monotonic() - start_spot) < spot_timeout:
                 ib.sleep(0.1)
                 mp = getattr(mkt_ticker, "marketPrice", lambda: None)()
                 if _is_valid_float(mp) and mp > 0.0:
@@ -250,6 +269,8 @@ def fetch_gex_dex_payload(
                 close_val = getattr(mkt_ticker, "close", None)
                 if _is_valid_float(close_val) and close_val > 0.0:
                     spot_price = float(close_val)
+                    if has_override or (time_mod.monotonic() - start_spot) >= 1.5:
+                        break
 
             ib.cancelMktData(underlying)
             ib.sleep(0.025)
@@ -390,28 +411,61 @@ def fetch_gex_dex_payload(
                     )
                     all_contracts.append((opt, exp, right, strike, dte))
 
-        # Qualify in chunks of at most 40 contracts
+        # Qualify in chunks of at most 40 contracts, backed by daily conId cache
         if telemetry is not None:
             telemetry.set_meta("contracts_built", len(all_contracts))
+        today_iso = today.isoformat()
         with _stage("ibkr_qualify"):
+            global _CONID_CACHE_DATE
+            with _CONID_CACHE_LOCK:
+                if _CONID_CACHE_DATE != today_iso:
+                    _CONID_CACHE.clear()
+                    _CONID_CACHE_DATE = today_iso
+
+                cached_valid: List[Tuple[Option, str, str, float, int]] = []
+                uncached: List[Tuple[Option, str, str, float, int]] = []
+                cache_hits = 0
+                for item in all_contracts:
+                    opt, exp, right, strike, _ = item
+                    ckey = (today_iso, sym, exp, float(strike), right)
+                    if ckey in _CONID_CACHE:
+                        cache_hits += 1
+                        cached_cid = _CONID_CACHE[ckey]
+                        if cached_cid and cached_cid > 0:
+                            opt.conId = cached_cid
+                            cached_valid.append(item)
+                    else:
+                        uncached.append(item)
+
             qual_chunk_size = 40
-            for i in range(0, len(all_contracts), qual_chunk_size):
+            for i in range(0, len(uncached), qual_chunk_size):
                 wait_if_paused()
-                chunk_opts = [item[0] for item in all_contracts[i:i + qual_chunk_size]]
+                chunk_opts = [item[0] for item in uncached[i:i + qual_chunk_size]]
                 try:
                     ib.qualifyContracts(*chunk_opts)
                 except Exception as q_err:
                     logger.debug(f"Contract qualification notice: {q_err}")
                 ib.sleep(0.05)
 
-            # Filter to successfully qualified contracts only (if qualification populated conId)
-            qualified = [
-                item for item in all_contracts
+            uncached_qualified = [
+                item for item in uncached
                 if getattr(item[0], "conId", 0) and item[0].conId > 0
             ]
-            if qualified:
-                all_contracts = qualified
+            if uncached_qualified:
+                with _CONID_CACHE_LOCK:
+                    for item in uncached:
+                        opt, exp, right, strike, _ = item
+                        cid = getattr(opt, "conId", 0)
+                        ckey = (today_iso, sym, exp, float(strike), right)
+                        _CONID_CACHE[ckey] = int(cid) if (cid and cid > 0) else None
+                all_contracts = cached_valid + uncached_qualified
+            elif cached_valid:
+                all_contracts = cached_valid
+            elif uncached:
+                all_contracts = uncached
         if telemetry is not None:
+            telemetry.set_meta("conid_cache_hits", cache_hits)
+            telemetry.set_meta("conid_cache_misses", len(uncached))
             telemetry.set_meta("contracts_qualified", len(all_contracts))
 
         # ----------------------------------------------------------------------
@@ -425,12 +479,15 @@ def fetch_gex_dex_payload(
         if telemetry is not None:
             telemetry.set_meta("chunks_total", len(chunks))
             telemetry.set_meta("chunks_early_exit", 0)
+            telemetry.set_meta("chunks_stall_exit", 0)
             telemetry.set_meta("chunks_timed_out", 0)
+            telemetry.set_meta("aborted_empty_feed", False)
 
         for chunk_idx, chunk in enumerate(chunks, start=1):
             wait_if_paused()
             active_subscriptions = []
             ticker_map: Dict[int, Any] = {}
+            chunk_exit_reason = "timeout"
 
             try:
                 # Subscribe with genericTickList="100,101,106" and snapshot=False, token bucket pacing
@@ -442,13 +499,15 @@ def fetch_gex_dex_payload(
                         active_subscriptions.append((contract, item))
                         ticker_map[id(contract)] = t
 
-                # Smart Early-Exit Polling loop (poll every 0.2s up to batch_timeout)
-                chunk_early_exited = False
+                # Smart Early-Exit Polling loop (quorum + stall detection up to batch_timeout)
                 with _stage("ibkr_stream_poll"):
-                    start_poll = datetime.now()
-                    threshold_needed = len(chunk)
+                    start_poll = time_mod.monotonic()
+                    threshold_needed = max(1, math.ceil(len(chunk) * max(0.1, min(1.0, early_exit_quorum))))
+                    best_ready = 0
+                    last_progress_ts = start_poll
+                    last_ready_count = 0
 
-                    while (datetime.now() - start_poll).total_seconds() < batch_timeout:
+                    while (time_mod.monotonic() - start_poll) < batch_timeout:
                         wait_if_paused()
                         ib.sleep(0.2)
 
@@ -481,16 +540,39 @@ def fetch_gex_dex_payload(
                             if has_oi and (has_greeks or (allow_partial_greeks and has_px)):
                                 ready_count += 1
 
+                        last_ready_count = ready_count
+                        now_mono = time_mod.monotonic()
+                        if ready_count > best_ready:
+                            best_ready = ready_count
+                            last_progress_ts = now_mono
+
                         if ready_count >= threshold_needed:
-                            chunk_early_exited = True
+                            chunk_exit_reason = "quorum"
                             logger.debug(
-                                f"Early exit: Chunk {chunk_idx}/{len(chunks)} reached 100% ({ready_count}/{len(chunk)}) "
-                                f"ready in {(datetime.now() - start_poll).total_seconds():.2f}s."
+                                f"Early exit (quorum): Chunk {chunk_idx}/{len(chunks)} reached "
+                                f"({ready_count}/{len(chunk)}) ready in {now_mono - start_poll:.2f}s."
+                            )
+                            break
+
+                        if (
+                            stall_timeout > 0.0
+                            and best_ready > 0
+                            and (now_mono - last_progress_ts) >= stall_timeout
+                        ):
+                            chunk_exit_reason = "stall"
+                            logger.debug(
+                                f"Early exit (stall): Chunk {chunk_idx}/{len(chunks)} plateaued at "
+                                f"{ready_count}/{len(chunk)} for {stall_timeout:.1f}s."
                             )
                             break
 
                 if telemetry is not None:
-                    telemetry.inc_meta("chunks_early_exit" if chunk_early_exited else "chunks_timed_out", 1)
+                    if chunk_exit_reason == "quorum":
+                        telemetry.inc_meta("chunks_early_exit", 1)
+                    elif chunk_exit_reason == "stall":
+                        telemetry.inc_meta("chunks_stall_exit", 1)
+                    else:
+                        telemetry.inc_meta("chunks_timed_out", 1)
 
 
                 # Extract records from completed batch
@@ -558,6 +640,23 @@ def fetch_gex_dex_payload(
                             ib.cancelMktData(contract)
                         except Exception as c_err:
                             logger.debug(f"Cancel market data notice: {c_err}")
+
+            if (
+                fail_fast_empty_chunk
+                and chunk_idx == 1
+                and len(chunks) > 1
+                and not any(
+                    (rec.open_interest or 0) > 0 or (rec.gamma is not None and rec.delta is not None)
+                    for rec in extracted_records
+                )
+            ):
+                logger.warning(
+                    f"IBKR chunk 1/1 returned 0 contracts with OI or Greeks for {sym}; "
+                    f"aborting remaining {len(chunks) - 1} chunks."
+                )
+                if telemetry is not None:
+                    telemetry.set_meta("aborted_empty_feed", True)
+                break
 
         # ----------------------------------------------------------------------
         # 6. Calculate GEX/DEX Distribution matching TradingEdge Schema
