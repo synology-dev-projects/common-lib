@@ -166,3 +166,75 @@ def transform_flow_records(raw_records: List[Dict[str, Any]], net_score: Optiona
     if not df.empty and "flow_id" in df.columns:
         df = df.drop_duplicates(subset=["flow_id"], keep="last").reset_index(drop=True)
     return df
+
+
+def _parse_pct_float(val: Any) -> Optional[float]:
+    if val is None or pd.isna(val):
+        return None
+    s = str(val).strip().replace("%", "").replace(",", "").replace("+", "")
+    if not s or s.lower() in ("none", "nan", "null", "-", "—"):
+        return None
+    try:
+        return float(s)
+    except Exception:
+        return None
+
+
+def generate_oi_change_id(row: Dict[str, Any]) -> str:
+    """Generates a deterministic 32-char SHA-256 ID for unusual_oi_changes_te upserts."""
+    raw_str = (
+        f"{row.get('trade_date')}_"
+        f"{row.get('direction')}_"
+        f"{row.get('symbol')}_"
+        f"{row.get('strike_price')}_"
+        f"{row.get('expiration_date')}"
+    )
+    return hashlib.sha256(raw_str.encode("utf-8")).hexdigest()[:32]
+
+
+def transform_oi_change_records(raw_records: List[Dict[str, Any]]) -> pd.DataFrame:
+    """Transforms raw Large OI Increase/Decrease records into unusual_oi_changes_te DataFrame."""
+    cols = [
+        "oi_change_id", "trade_date", "direction", "symbol", "strike_price",
+        "strike_otm_pct", "expiration_date", "ioi", "daily_pct", "overall_pct", "created_at"
+    ]
+    if not raw_records:
+        return pd.DataFrame(columns=cols)
+
+    rows = []
+    now_ts = datetime.now()
+    for item in raw_records:
+        symbol = str(item.get("symbol", "")).strip().upper().replace("$", "")
+        direction = str(item.get("direction", "")).strip().upper()
+        if not symbol or direction not in ("INCREASE", "DECREASE"):
+            continue
+
+        trade_date_val = parse_date_val(item.get("trade_date"))
+        exp_date_val = parse_date_val(item.get("exp") or item.get("expiration_date"), default_val=trade_date_val)
+        stk_val, otm_pct = parse_strike_and_otm(item.get("strike") or item.get("strike_price"))
+        if stk_val <= 0:
+            continue
+
+        raw_ioi = re.sub(r"[^\d\-]", "", str(item.get("ioi", "0")))
+        ioi_val = int(raw_ioi) if raw_ioi and raw_ioi != "-" else 0
+
+        row_dict = {
+            "trade_date": trade_date_val,
+            "direction": direction,
+            "symbol": symbol,
+            "strike_price": stk_val,
+            "strike_otm_pct": otm_pct,
+            "expiration_date": exp_date_val,
+            "ioi": ioi_val,
+            "daily_pct": _parse_pct_float(item.get("daily_pct")),
+            "overall_pct": _parse_pct_float(item.get("overall_pct")),
+            "created_at": now_ts,
+        }
+        row_dict["oi_change_id"] = generate_oi_change_id(row_dict)
+        rows.append(row_dict)
+
+    df = pd.DataFrame(rows)
+    if not df.empty and "oi_change_id" in df.columns:
+        df = df.drop_duplicates(subset=["oi_change_id"], keep="last").reset_index(drop=True)
+    return df
+

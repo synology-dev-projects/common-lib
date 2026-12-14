@@ -32,6 +32,23 @@ CREATE TABLE IF NOT EXISTS unusual_whales_flow_te (
 );
 CREATE INDEX IF NOT EXISTS idx_flow_symbol_date ON unusual_whales_flow_te(symbol, trade_date);
 """,
+    "unusual_oi_changes_te": """
+CREATE TABLE IF NOT EXISTS unusual_oi_changes_te (
+    oi_change_id VARCHAR(64) PRIMARY KEY,
+    trade_date DATE NOT NULL,
+    direction VARCHAR(16) NOT NULL,
+    symbol VARCHAR(16) NOT NULL,
+    strike_price NUMERIC(12, 2) NOT NULL,
+    strike_otm_pct NUMERIC(8, 2),
+    expiration_date DATE NOT NULL,
+    ioi INTEGER DEFAULT 0,
+    daily_pct NUMERIC(10, 2),
+    overall_pct NUMERIC(10, 2),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_oi_changes_date_dir ON unusual_oi_changes_te(trade_date DESC, direction);
+CREATE INDEX IF NOT EXISTS idx_oi_changes_sym_date ON unusual_oi_changes_te(symbol, trade_date DESC);
+""",
     "quant_lvl_data_te": """
 CREATE TABLE IF NOT EXISTS quant_lvl_data_te (
     symbol VARCHAR(16) NOT NULL,

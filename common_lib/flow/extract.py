@@ -202,3 +202,73 @@ def extract_all_displayed_symbols(config: MainConfig, session: Optional[requests
             
     return sorted(list(symbols_set))
 
+
+def parse_html_oi_tables(html_content: str, trade_date: Optional[date] = None) -> List[Dict[str, Any]]:
+    """
+    Parses 'Large OI Increase' and 'Large OI Decrease' tables from TradingEdge Flow default.aspx.
+    Table headers: ['Large OI Increase <N>', 'Ticker', 'Strike', 'Exp', 'IOI', 'Daily %', 'Overall %']
+    """
+    soup = BeautifulSoup(html_content, "html.parser")
+    records: List[Dict[str, Any]] = []
+    target_date = (trade_date or date.today()).isoformat()
+
+    for table in soup.find_all("table"):
+        header_text = table.get_text(" ", strip=True)
+        direction = None
+        if re.search(r"Large\s+OI\s+Increase", header_text, re.I):
+            direction = "INCREASE"
+        elif re.search(r"Large\s+OI\s+Decrease", header_text, re.I):
+            direction = "DECREASE"
+        if not direction:
+            continue
+
+        for tr in table.find_all("tr"):
+            tds = tr.find_all("td")
+            if len(tds) < 6:
+                continue
+            texts = [td.get_text(strip=True) for td in tds]
+            sym = texts[0].strip().upper().replace("$", "")
+            strike = texts[1].strip()
+            exp = texts[2].strip()
+            ioi = texts[3].strip()
+            daily_pct = texts[4].strip()
+            overall_pct = texts[5].strip()
+            if not sym or not strike:
+                continue
+            records.append({
+                "trade_date": target_date,
+                "direction": direction,
+                "symbol": sym,
+                "strike": strike,
+                "exp": exp,
+                "ioi": ioi,
+                "daily_pct": daily_pct,
+                "overall_pct": overall_pct,
+            })
+
+    return records
+
+
+def extract_oi_changes(
+    config: MainConfig,
+    session: Optional[requests.Session] = None,
+    trade_date: Optional[date] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Fetches Large OI Increase and Large OI Decrease tables from TradingEdge Flow default.aspx.
+    """
+    sess = session or get_authenticated_flow_session(config)
+    url = "https://flow.tradingedge.club/default.aspx"
+    try:
+        resp = sess.get(url, timeout=20)
+        if resp.status_code == 200:
+            if "Login.aspx" in resp.url or "form-signin" in resp.text:
+                logger.error("TradingEdge Flow redirected default.aspx to Login.aspx during OI extraction.")
+                return []
+            return parse_html_oi_tables(resp.text, trade_date=trade_date)
+        logger.warning(f"Failed to fetch {url} for OI changes (status={resp.status_code})")
+    except Exception as ex:
+        logger.error(f"Error fetching OI changes from {url}: {ex}")
+    return []
+
+

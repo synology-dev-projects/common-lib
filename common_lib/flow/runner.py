@@ -42,6 +42,16 @@ def run_daily_incremental(config: Optional[MainConfig] = None) -> int:
         df_clean = transform.transform_flow_records(all_raw_records)
         rows_inserted = load.run(config, df_clean, write_mode="upsert")
         logger.info(f"Incremental flow sync completed. Rows inserted: {rows_inserted}")
+
+        try:
+            raw_oi = extract.extract_oi_changes(config, session=session)
+            if raw_oi:
+                df_oi = transform.transform_oi_change_records(raw_oi)
+                oi_inserted = load.run_oi_changes(config, df_oi)
+                logger.info(f"OI changes sync completed. Rows inserted: {oi_inserted}")
+        except Exception as oi_ex:
+            logger.warning(f"Non-fatal error syncing Large OI Increase/Decrease tables: {oi_ex}")
+
         return rows_inserted
 
     except Exception as ex:

@@ -52,3 +52,33 @@ def run(config: MainConfig, df: pd.DataFrame, write_mode: str = "upsert") -> int
     logger.info(f"Successfully upserted {len(df)} records into {table_name}.")
     return len(df)
 
+
+def ensure_oi_changes_table(config: MainConfig) -> None:
+    """Idempotently ensures unusual_oi_changes_te table and indexes exist in PostgreSQL."""
+    from common_lib.database.schemas import SCHEMAS
+    engine = postgres.get_postgres_engine(config)
+    ddl = SCHEMAS.get("unusual_oi_changes_te", "")
+    if not ddl:
+        return
+    with engine.begin() as conn:
+        for stmt in ddl.strip().split(";"):
+            if stmt.strip():
+                conn.execute(sa.text(stmt))
+
+
+def run_oi_changes(config: MainConfig, df: pd.DataFrame) -> int:
+    """Persists Large OI Increase/Decrease records to PostgreSQL table 'unusual_oi_changes_te'."""
+    if df is None or df.empty:
+        logger.info("OI changes DataFrame is empty. Skipping DB insert.")
+        return 0
+    ensure_oi_changes_table(config)
+    postgres.write_to_postgres_upsert(
+        config=config,
+        df=df,
+        table_name="unusual_oi_changes_te",
+        pks=["oi_change_id"],
+    )
+    logger.info(f"Successfully upserted {len(df)} OI change records into unusual_oi_changes_te.")
+    return len(df)
+
+
