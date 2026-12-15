@@ -43,7 +43,6 @@ PIPELINE_DAG: Dict[str, Dict[str, Any]] = {
         "target_tables": ["gexdex_snapshot"],
         "timeout_sec": 600,
         "display_name": "GEX/DEX Snapshot",
-        "enabled": False,
     },
     "market_confluence": {
         "upstream": ["unusual_option_flow", "gexdex_snapshot"],
@@ -52,7 +51,6 @@ PIPELINE_DAG: Dict[str, Dict[str, Any]] = {
         "target_tables": ["daily_confluence_scans", "daily_confluence_summary"],
         "timeout_sec": 600,
         "display_name": "Market Confluence Radar",
-        "enabled": False,
     },
 }
 
