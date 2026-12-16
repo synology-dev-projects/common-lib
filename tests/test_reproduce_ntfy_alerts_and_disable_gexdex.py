@@ -86,17 +86,17 @@ def test_resolve_ntfy_endpoint_loads_config_when_none(monkeypatch):
     assert endpoint == "http://192.168.1.68:8090"
 
 
-def test_gexdex_and_market_confluence_disabled_in_daily_cycle():
-    """gexdex_snapshot and market_confluence must be disabled in Prefect and in-process DAG cycles."""
+def test_gexdex_and_market_confluence_enabled_in_daily_cycle():
+    """gexdex_snapshot and market_confluence must be enabled in Prefect and in-process DAG cycles."""
     from common_lib.orchestration import prefect_flow, registry, executor
 
-    assert "gexdex_snapshot" not in prefect_flow.ACTIVE_PIPELINES
-    assert "market_confluence" not in prefect_flow.ACTIVE_PIPELINES
-    assert "gexdex_snapshot" in prefect_flow.INACTIVE_PIPELINES
-    assert "market_confluence" in prefect_flow.INACTIVE_PIPELINES
+    assert "gexdex_snapshot" in prefect_flow.ACTIVE_PIPELINES
+    assert "market_confluence" in prefect_flow.ACTIVE_PIPELINES
+    assert "gexdex_snapshot" not in prefect_flow.INACTIVE_PIPELINES
+    assert "market_confluence" not in prefect_flow.INACTIVE_PIPELINES
 
-    assert registry.PIPELINE_DAG["gexdex_snapshot"].get("enabled") is False
-    assert registry.PIPELINE_DAG["market_confluence"].get("enabled") is False
+    assert registry.PIPELINE_DAG["gexdex_snapshot"].get("enabled", True) is True
+    assert registry.PIPELINE_DAG["market_confluence"].get("enabled", True) is True
 
     fake_engine = MagicMock()
     with patch("common_lib.orchestration.executor.get_all_pipeline_statuses", return_value={}), patch(
@@ -110,8 +110,8 @@ def test_gexdex_and_market_confluence_disabled_in_daily_cycle():
         )
 
     planned_names = [item["pipeline_name"] for item in plan_res["plan"]]
-    assert "gexdex_snapshot" not in planned_names
-    assert "market_confluence" not in planned_names
+    assert "gexdex_snapshot" in planned_names
+    assert "market_confluence" in planned_names
     assert "unusual_option_flow" in planned_names
     assert "quant_levels" in planned_names
 

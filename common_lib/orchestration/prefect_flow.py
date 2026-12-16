@@ -42,11 +42,11 @@ ACTIVE_PIPELINES = [
     "quant_levels",
     "unusual_options_flow",
     "unusual_option_flow",
+    "gexdex_snapshot",
+    "market_confluence",
 ]
 INACTIVE_PIPELINES = [
     "economic_events",
-    "gexdex_snapshot",
-    "market_confluence",
 ]
 
 
