@@ -182,6 +182,7 @@ def fetch_gex_dex_payload(
     early_exit_quorum: float = 0.90,
     stall_timeout: float = 0.8,
     fail_fast_empty_chunk: bool = True,
+    num_strikes: int = 31,
 ) -> Any:
     """
     Fetches an options chain snapshot from Interactive Brokers for a single underlying ticker
@@ -401,7 +402,7 @@ def fetch_gex_dex_payload(
             else:
                 ref_price = spot_price if spot_price > 0.0 else standard_strikes[len(standard_strikes) // 2]
                 sorted_by_dist = sorted(standard_strikes, key=lambda s: abs(s - ref_price))
-                selected_strikes = sorted(sorted_by_dist[:25])
+                selected_strikes = sorted(sorted_by_dist[:max(1, int(num_strikes))])
 
             if telemetry is not None:
                 telemetry.set_meta("expirations_count", len(selected_expirations))
