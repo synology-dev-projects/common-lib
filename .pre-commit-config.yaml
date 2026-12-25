@@ -7,6 +7,12 @@ repos:
         language: system
         pass_filenames: false
 
+      - id: arch-lint-ratchet
+        name: 🏛️ Architecture Lint & Anti-Bloat Ratchet
+        entry: python scripts/arch_lint.py --repo .
+        language: system
+        pass_filenames: false
+
       - id: pytest-suite
         name: 🧪 Common-Lib Pytest Suite
         entry: pytest tests/ -v

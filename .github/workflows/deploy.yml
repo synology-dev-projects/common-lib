@@ -51,6 +51,10 @@ jobs:
       # 3.5 Pre-Flight Test Gate
       - name: Run Pre-Flight Test Gate
         run: |
+          echo "🏛️ Running Architecture Lint & Anti-Bloat Ratchet..."
+          PY_BIN=$(command -v python3 || command -v python)
+          "$PY_BIN" scripts/arch_lint.py --repo . --no-external
+
           echo "🧪 Running Common-Lib Pytest Suite..."
           if command -v pytest >/dev/null 2>&1; then
             pytest tests/ -v

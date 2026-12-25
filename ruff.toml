@@ -1,0 +1,8 @@
+# ENH-006: Static Python Lint Configuration (common-lib)
+line-length = 120
+target-version = "py312"
+exclude = [".git", ".venv", "venv", "__pycache__", "tests", "migrations"]
+
+[lint]
+# High-signal correctness rules safe on legacy codebase (ratchet handles length/boundaries)
+select = ["E9", "F63", "F7", "F82"]
