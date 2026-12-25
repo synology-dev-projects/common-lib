@@ -44,6 +44,7 @@ def test_schemas_contains_all_four_canonical_tables():
     """Verifies SCHEMAS dictionary contains exactly the required production tables."""
     expected_tables = {
         "unusual_whales_flow_te",
+        "unusual_oi_changes_te",
         "quant_lvl_data_te",
         "ibkr_historical_te",
         "chat_history",
@@ -152,6 +153,7 @@ def test_ensure_all_schemas_executes_ddl_for_all_tables(mock_engine):
     # Verify return dictionary contains all verified statuses
     expected_result = {
         "unusual_whales_flow_te": "verified",
+        "unusual_oi_changes_te": "verified",
         "quant_lvl_data_te": "verified",
         "ibkr_historical_te": "verified",
         "chat_history": "verified",
@@ -166,7 +168,7 @@ def test_ensure_all_schemas_executes_ddl_for_all_tables(mock_engine):
     # Extract all executed SQL strings
     executed_sqls = [str(call_args[0][0]) for call_args in conn.execute.call_args_list]
 
-    for table in ["unusual_whales_flow_te", "quant_lvl_data_te", "ibkr_historical_te", "chat_history", "economic_events", "ticker_semantic_profiles"]:
+    for table in ["unusual_whales_flow_te", "unusual_oi_changes_te", "quant_lvl_data_te", "ibkr_historical_te", "chat_history", "economic_events", "ticker_semantic_profiles"]:
         assert any(f"CREATE TABLE IF NOT EXISTS {table}" in sql for sql in executed_sqls)
 
 
@@ -182,6 +184,7 @@ def test_ensure_all_schemas_idempotency(mock_engine):
     result1 = ensure_all_schemas(engine)
     assert result1 == {
         "unusual_whales_flow_te": "verified",
+        "unusual_oi_changes_te": "verified",
         "quant_lvl_data_te": "verified",
         "ibkr_historical_te": "verified",
         "chat_history": "verified",

@@ -43,13 +43,13 @@ def test_reproduce_cboe_oi_integration_and_snapshot_retry():
     )
     mock_ib.reqMktData.side_effect = [spot_ticker, streaming_ticker, streaming_ticker]
 
-    # Mock CBOE returning official OCC open interest (86 for Call)
+    # Mock CBOE delayed data returning official OCC open interest (86 for Call)
     cboe_mock_map = {
-        (_FUTURE_EXP_1, 40.0, "C"): 86.0,
-        (_FUTURE_EXP_1, 40.0, "P"): 251.0
+        (_FUTURE_EXP_1, 40.0, "C"): {"open_interest": 86.0},
+        (_FUTURE_EXP_1, 40.0, "P"): {"open_interest": 251.0},
     }
 
-    with patch("common_lib.extractors.ibkr_gexdex.fetch_cboe_open_interest", return_value=cboe_mock_map):
+    with patch("common_lib.extractors.ibkr_gexdex.fetch_cboe_delayed_data", return_value=cboe_mock_map):
         payload = fetch_gex_dex_payload(
             ib=mock_ib,
             symbol="AMKR",
