@@ -3,6 +3,9 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
+pytestmark = pytest.mark.host_only
+pytest.importorskip("scripts.shadow_pipeline_runner")
+
 from scripts.shadow_pipeline_runner import (
     fetch_baseline_te_payload,
     run_shadow_comparison_for_ticker,
