@@ -67,12 +67,12 @@ jobs:
           if command -v rsync >/dev/null 2>&1; then
             rsync -a --delete common_lib/ "$TARGET_PATH/common_lib/"
             rsync -a --delete tests/ "$TARGET_PATH/tests/"
-            cp verify.sh pyproject.toml "$TARGET_PATH/" 2>/dev/null || true
+            cp verify.sh pyproject.toml pytest.ini "$TARGET_PATH/" 2>/dev/null || true
           else
             mkdir -p "$TARGET_PATH/common_lib"
             cp -r common_lib/* "$TARGET_PATH/common_lib/"
             cp -r tests "$TARGET_PATH/"
-            cp verify.sh pyproject.toml "$TARGET_PATH/" 2>/dev/null || true
+            cp verify.sh pyproject.toml pytest.ini "$TARGET_PATH/" 2>/dev/null || true
           fi
           
           sudo chown -R 1026:100 "$TARGET_PATH"
@@ -135,7 +135,7 @@ jobs:
           echo "🧪 Running Common-Lib Pytest Suite in virtualenv..."
           cd "${{ env.DEPLOY_DIR }}"
           source .venv/bin/activate
-          python -m pytest tests/ -m "not integration" -q --tb=short --maxfail=3
+          python -m pytest tests/ -m "not integration and not host_only" -q --tb=short --maxfail=3
 
       # 6. SECRET INJECTION
       - name: Create Runtime .env File

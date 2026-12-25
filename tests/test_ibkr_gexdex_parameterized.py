@@ -5,7 +5,9 @@ import random
 from datetime import date, datetime
 from typing import Dict, Any, List, Optional, Tuple
 import pytest
-from ib_async import IB
+
+pytestmark = pytest.mark.integration
+IB = pytest.importorskip("ib_async").IB
 
 from common_lib.config.main_config import load_config
 from common_lib.extractors.ibkr_gexdex import fetch_gex_dex_payload

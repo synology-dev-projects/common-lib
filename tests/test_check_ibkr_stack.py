@@ -3,10 +3,13 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 
+pytestmark = pytest.mark.host_only
+
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+pytest.importorskip("scripts.check_ibkr_stack")
 from scripts.check_ibkr_stack import (
     _is_valid_num,
     check_python_stack,

@@ -1,5 +1,9 @@
 import math
 import pytest
+
+pytestmark = pytest.mark.host_only
+
+pytest.importorskip("scripts.diagnose_te_formulas")
 from scripts.diagnose_te_formulas import (
     norm_cdf,
     norm_pdf,
