@@ -48,21 +48,12 @@ jobs:
           echo "📂 Config Path: $COMMON_CONFIG_PATH"
           echo "CONFIG_DIR=$COMMON_CONFIG_PATH" >> $GITHUB_ENV
 
-      # 3.5 Pre-Flight Test Gate
-      - name: Run Pre-Flight Test Gate
+      # 3.5 Architecture Lint Gate (pytest moved to Step 5.5 post-venv, fail-closed)
+      - name: Run Architecture Lint Gate
         run: |
           echo "🏛️ Running Architecture Lint & Anti-Bloat Ratchet..."
           PY_BIN=$(command -v python3 || command -v python)
           "$PY_BIN" scripts/arch_lint.py --repo . --no-external
-
-          echo "🧪 Running Common-Lib Pytest Suite..."
-          if command -v pytest >/dev/null 2>&1; then
-            pytest tests/ -v
-          elif python3 -m pytest --version >/dev/null 2>&1; then
-            python3 -m pytest tests/ -v
-          else
-            echo "⚠️ Host pytest not installed, pre-commit verified on client. Proceeding with file sync."
-          fi
 
       # 4. DEPLOY CODE (Copy files BEFORE installing deps)
       - name: Sync Code to Project Root
@@ -137,6 +128,14 @@ jobs:
           
           # 4. Add to Path (so verify.sh finds it)
           echo "$PWD/.venv/bin" >> $GITHUB_PATH
+
+      # 5.5 Fail-Closed Unit Test Gate (inside project .venv)
+      - name: Run Fail-Closed Unit Test Gate
+        run: |
+          echo "🧪 Running Common-Lib Pytest Suite in virtualenv..."
+          cd "${{ env.DEPLOY_DIR }}"
+          source .venv/bin/activate
+          python -m pytest tests/ -m "not integration" -q --tb=short --maxfail=3
 
       # 6. SECRET INJECTION
       - name: Create Runtime .env File
