@@ -9,6 +9,8 @@ pydantic-settings
 requests
 pyyaml
 ib_insync
+ib_async
+scipy
 pandas_market_calendars>=5.3.0
 exchange_calendars>=4.13
 beautifulsoup4

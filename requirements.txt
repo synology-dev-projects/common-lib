@@ -26,6 +26,10 @@ greenlet==3.1.1
     # via sqlalchemy
 ib-insync==0.9.86
     # via -r requirements.in
+ib-async>=2.0.0
+    # via -r requirements.in
+scipy>=1.14.0
+    # via -r requirements.in
 idna==3.11
     # via requests
 iniconfig==2.1.0

@@ -120,11 +120,12 @@ def test_evaluate_bsm_vs_tradingedge_accuracy_metrics():
     """Verify the 5-tier accuracy evaluator against a known ground-truth TradingEdge payload."""
     from common_lib.calculators.gexdex import evaluate_bsm_vs_tradingedge_accuracy
 
+    exp_future = (pd.Timestamp.today().normalize() + pd.Timedelta(days=30)).strftime("%Y-%m-%d")
     df = pd.DataFrame([
-        {"strike": 20.0, "expiration": "2026-12-18", "option_type": "C", "open_interest": 10000, "iv": 0.85},
-        {"strike": 20.0, "expiration": "2026-12-18", "option_type": "P", "open_interest": 5000, "iv": 0.85},
-        {"strike": 25.0, "expiration": "2026-12-18", "option_type": "C", "open_interest": 4000, "iv": 0.80},
-        {"strike": 15.0, "expiration": "2026-12-18", "option_type": "P", "open_interest": 6000, "iv": 0.90},
+        {"strike": 20.0, "expiration": exp_future, "option_type": "C", "open_interest": 10000, "iv": 0.85},
+        {"strike": 20.0, "expiration": exp_future, "option_type": "P", "open_interest": 5000, "iv": 0.85},
+        {"strike": 25.0, "expiration": exp_future, "option_type": "C", "open_interest": 4000, "iv": 0.80},
+        {"strike": 15.0, "expiration": exp_future, "option_type": "P", "open_interest": 6000, "iv": 0.90},
     ])
     spot = 19.09
     res_df = recompute_dynamic_bsm_gexdex(df, spot_live=spot, spot_close=spot)
@@ -145,7 +146,7 @@ def test_evaluate_bsm_vs_tradingedge_accuracy_metrics():
             "put_dex": pd_val,
             "net_dex": cd + pd_val,
             "expirations": {
-                "2026-12-18": {
+                exp_future: {
                     "call_gex": cg,
                     "put_gex": pg,
                     "call_dex": cd,
