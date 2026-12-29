@@ -203,6 +203,26 @@ def extract_all_displayed_symbols(config: MainConfig, session: Optional[requests
     return sorted(list(symbols_set))
 
 
+def parse_oi_page_date(html_content: str) -> Optional[date]:
+    """
+    Extracts the displayed trading session date from TradingEdge Flow's Date selection widget
+    (e.g. <div aria-label="Date selection">...<button class="btn form-control">Dec 28 2026</button>...</div>).
+    """
+    soup = BeautifulSoup(html_content, "html.parser")
+    nav = soup.find(attrs={"aria-label": re.compile(r"Date\s+selection", re.I)})
+    if not nav:
+        return None
+    for btn in nav.find_all("button"):
+        text = btn.get_text(" ", strip=True)
+        if not text or text in ("<", ">"):
+            continue
+        try:
+            return pd.to_datetime(text).date()
+        except Exception:
+            continue
+    return None
+
+
 def parse_html_oi_tables(html_content: str, trade_date: Optional[date] = None) -> List[Dict[str, Any]]:
     """
     Parses 'Large OI Increase' and 'Large OI Decrease' tables from TradingEdge Flow default.aspx.
@@ -210,7 +230,8 @@ def parse_html_oi_tables(html_content: str, trade_date: Optional[date] = None) -
     """
     soup = BeautifulSoup(html_content, "html.parser")
     records: List[Dict[str, Any]] = []
-    target_date = (trade_date or date.today()).isoformat()
+    resolved_date = trade_date or parse_oi_page_date(html_content) or date.today()
+    target_date = resolved_date.isoformat()
 
     for table in soup.find_all("table"):
         header_text = table.get_text(" ", strip=True)
@@ -256,9 +277,12 @@ def extract_oi_changes(
 ) -> List[Dict[str, Any]]:
     """
     Fetches Large OI Increase and Large OI Decrease tables from TradingEdge Flow default.aspx.
+    When trade_date is provided, fetches the historical snapshot via ?Date=YYYY-MM-DD.
     """
     sess = session or get_authenticated_flow_session(config)
     url = "https://flow.tradingedge.club/default.aspx"
+    if trade_date is not None:
+        url = f"{url}?Date={trade_date.isoformat()}"
     try:
         resp = sess.get(url, timeout=20)
         if resp.status_code == 200:
