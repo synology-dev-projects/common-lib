@@ -49,7 +49,9 @@ def test_schemas_contains_all_four_canonical_tables():
         "ibkr_historical_te",
         "chat_history",
         "economic_events",
-        "ticker_semantic_profiles"
+        "ticker_semantic_profiles",
+        "sector_daily_ohlcv",
+        "sector_rrg_daily",
     }
     assert set(SCHEMAS.keys()) == expected_tables
 
@@ -158,7 +160,9 @@ def test_ensure_all_schemas_executes_ddl_for_all_tables(mock_engine):
         "ibkr_historical_te": "verified",
         "chat_history": "verified",
         "economic_events": "verified",
-        "ticker_semantic_profiles": "verified"
+        "ticker_semantic_profiles": "verified",
+        "sector_daily_ohlcv": "verified",
+        "sector_rrg_daily": "verified",
     }
     assert result == expected_result
 
@@ -168,7 +172,7 @@ def test_ensure_all_schemas_executes_ddl_for_all_tables(mock_engine):
     # Extract all executed SQL strings
     executed_sqls = [str(call_args[0][0]) for call_args in conn.execute.call_args_list]
 
-    for table in ["unusual_whales_flow_te", "unusual_oi_changes_te", "quant_lvl_data_te", "ibkr_historical_te", "chat_history", "economic_events", "ticker_semantic_profiles"]:
+    for table in ["unusual_whales_flow_te", "unusual_oi_changes_te", "quant_lvl_data_te", "ibkr_historical_te", "chat_history", "economic_events", "ticker_semantic_profiles", "sector_daily_ohlcv", "sector_rrg_daily"]:
         assert any(f"CREATE TABLE IF NOT EXISTS {table}" in sql for sql in executed_sqls)
 
 
@@ -189,7 +193,9 @@ def test_ensure_all_schemas_idempotency(mock_engine):
         "ibkr_historical_te": "verified",
         "chat_history": "verified",
         "economic_events": "verified",
-        "ticker_semantic_profiles": "verified"
+        "ticker_semantic_profiles": "verified",
+        "sector_daily_ohlcv": "verified",
+        "sector_rrg_daily": "verified",
     }
     call_count_first_run = conn.execute.call_count
 
