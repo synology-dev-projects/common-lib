@@ -36,19 +36,66 @@ def classify_quadrant(rs_ratio: Optional[float], rs_momentum: Optional[float]) -
     return "IMPROVING"
 
 
+def _compute_single_sector_rrg(
+    sym: str,
+    df: pd.DataFrame,
+    bench_df: pd.DataFrame,
+    bench_sym: str,
+) -> Optional[pd.DataFrame]:
+    """Computes RRG, return, and relative volume series for one sector ETF."""
+    sdf = (
+        df[df["symbol"] == sym]
+        .drop_duplicates(subset=["trade_date"], keep="last")
+        .sort_values("trade_date")
+        .merge(bench_df, on="trade_date", how="inner")
+    )
+    if sdf.empty:
+        return None
+
+    valid_bench = sdf["bench_adj_close"].replace(0.0, np.nan)
+    rs = sdf["adj_close"] / valid_bench
+    ema_fast = rs.ewm(span=10, adjust=False).mean()
+    ema_slow = rs.ewm(span=26, adjust=False).mean()
+
+    rs_ratio = ((ema_fast / ema_slow.replace(0.0, np.nan)) - 1.0) * 100.0
+    rs_momentum = (rs_ratio - rs_ratio.shift(5)).ewm(span=5, adjust=False).mean()
+
+    ret_1d = sdf["adj_close"].pct_change(1) * 100.0
+    ret_3d = sdf["adj_close"].pct_change(3) * 100.0
+    ret_1w = sdf["adj_close"].pct_change(5) * 100.0
+
+    vol_avg_20 = sdf["volume"].rolling(20, min_periods=5).mean().replace(0.0, np.nan)
+    vol_1d_pct = ((sdf["volume"] - vol_avg_20) / vol_avg_20) * 100.0
+    vol_3d_pct = ((sdf["volume"].rolling(3, min_periods=1).mean() - vol_avg_20) / vol_avg_20) * 100.0
+    vol_1w_pct = ((sdf["volume"].rolling(5, min_periods=1).mean() - vol_avg_20) / vol_avg_20) * 100.0
+
+    out = pd.DataFrame(
+        {
+            "symbol": sym,
+            "trade_date": sdf["trade_date"],
+            "benchmark": bench_sym,
+            "close": sdf["close"].apply(lambda v: _sanitize_float(v, 4)),
+            "rs_ratio": rs_ratio.apply(lambda v: _sanitize_float(v, 4)),
+            "rs_momentum": rs_momentum.apply(lambda v: _sanitize_float(v, 4)),
+            "ret_1d": ret_1d.apply(lambda v: _sanitize_float(v, 4)),
+            "ret_3d": ret_3d.apply(lambda v: _sanitize_float(v, 4)),
+            "ret_1w": ret_1w.apply(lambda v: _sanitize_float(v, 4)),
+            "vol_1d_pct": vol_1d_pct.apply(lambda v: _sanitize_float(v, 2)),
+            "vol_3d_pct": vol_3d_pct.apply(lambda v: _sanitize_float(v, 2)),
+            "vol_1w_pct": vol_1w_pct.apply(lambda v: _sanitize_float(v, 2)),
+        }
+    )
+    out["quadrant"] = [
+        classify_quadrant(r, m) for r, m in zip(out["rs_ratio"], out["rs_momentum"])
+    ]
+    return out
+
+
 def compute_sector_rrg_and_momentum(
     ohlcv_df: pd.DataFrame,
     benchmark: str = BENCHMARK_SYMBOL,
 ) -> pd.DataFrame:
-    """
-    Computes daily 0%-centered percentage RS-Ratio, RS-Momentum, quadrant,
-    1D/3D/1W returns, and relative volume vs 20-day rolling average volume.
-
-    Formulas:
-        RS_t          = adj_close_sector / adj_close_benchmark
-        RS-Ratio_t    = (EMA_10(RS) / EMA_26(RS) - 1) * 100
-        RS-Momentum_t = EMA_5(RS-Ratio_t - RS-Ratio_{t-5})
-    """
+    """Computes daily 0%-centered RS-Ratio, RS-Momentum, quadrant, returns, and relative volume."""
     if ohlcv_df is None or ohlcv_df.empty:
         return pd.DataFrame()
 
@@ -70,60 +117,13 @@ def compute_sector_rrg_and_momentum(
     if bench_df.empty:
         return pd.DataFrame()
 
-    results: List[pd.DataFrame] = []
-    sector_symbols = [s for s in df["symbol"].unique() if s != bench_sym]
-
-    for sym in sorted(sector_symbols):
-        sdf = (
-            df[df["symbol"] == sym]
-            .drop_duplicates(subset=["trade_date"], keep="last")
-            .sort_values("trade_date")
-            .merge(bench_df, on="trade_date", how="inner")
-        )
-        if sdf.empty:
-            continue
-
-        valid_bench = sdf["bench_adj_close"].replace(0.0, np.nan)
-        rs = sdf["adj_close"] / valid_bench
-        ema_fast = rs.ewm(span=10, adjust=False).mean()
-        ema_slow = rs.ewm(span=26, adjust=False).mean()
-
-        rs_ratio = ((ema_fast / ema_slow.replace(0.0, np.nan)) - 1.0) * 100.0
-        rs_momentum = (rs_ratio - rs_ratio.shift(5)).ewm(span=5, adjust=False).mean()
-
-        ret_1d = sdf["adj_close"].pct_change(1) * 100.0
-        ret_3d = sdf["adj_close"].pct_change(3) * 100.0
-        ret_1w = sdf["adj_close"].pct_change(5) * 100.0
-
-        vol_avg_20 = sdf["volume"].rolling(20, min_periods=5).mean().replace(0.0, np.nan)
-        vol_1d_pct = ((sdf["volume"] - vol_avg_20) / vol_avg_20) * 100.0
-        vol_3d_pct = ((sdf["volume"].rolling(3, min_periods=1).mean() - vol_avg_20) / vol_avg_20) * 100.0
-        vol_1w_pct = ((sdf["volume"].rolling(5, min_periods=1).mean() - vol_avg_20) / vol_avg_20) * 100.0
-
-        out = pd.DataFrame(
-            {
-                "symbol": sym,
-                "trade_date": sdf["trade_date"],
-                "benchmark": bench_sym,
-                "close": sdf["close"].apply(lambda v: _sanitize_float(v, 4)),
-                "rs_ratio": rs_ratio.apply(lambda v: _sanitize_float(v, 4)),
-                "rs_momentum": rs_momentum.apply(lambda v: _sanitize_float(v, 4)),
-                "ret_1d": ret_1d.apply(lambda v: _sanitize_float(v, 4)),
-                "ret_3d": ret_3d.apply(lambda v: _sanitize_float(v, 4)),
-                "ret_1w": ret_1w.apply(lambda v: _sanitize_float(v, 4)),
-                "vol_1d_pct": vol_1d_pct.apply(lambda v: _sanitize_float(v, 2)),
-                "vol_3d_pct": vol_3d_pct.apply(lambda v: _sanitize_float(v, 2)),
-                "vol_1w_pct": vol_1w_pct.apply(lambda v: _sanitize_float(v, 2)),
-            }
-        )
-        out["quadrant"] = [
-            classify_quadrant(r, m) for r, m in zip(out["rs_ratio"], out["rs_momentum"])
-        ]
-        results.append(out)
-
+    results = [
+        out
+        for sym in sorted(s for s in df["symbol"].unique() if s != bench_sym)
+        if (out := _compute_single_sector_rrg(sym, df, bench_df, bench_sym)) is not None
+    ]
     if not results:
         return pd.DataFrame()
-
     return pd.concat(results, ignore_index=True).sort_values(["trade_date", "symbol"]).reset_index(drop=True)
 
 

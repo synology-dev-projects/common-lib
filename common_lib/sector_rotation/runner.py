@@ -104,29 +104,30 @@ def upsert_sector_rrg(engine: sa.Engine, df: pd.DataFrame, chunk_size: int = 500
     return len(records)
 
 
+def _load_sector_history_df(engine: sa.Engine) -> pd.DataFrame:
+    with engine.connect() as conn:
+        return pd.read_sql_query(
+            sa.text(
+                "SELECT symbol, trade_date, open, high, low, close, adj_close, volume "
+                "FROM sector_daily_ohlcv ORDER BY trade_date ASC, symbol ASC"
+            ),
+            conn,
+        )
+
+
 def run_sector_rotation_sync(
     engine: Optional[sa.Engine] = None,
     backfill: bool = False,
     config: Optional[Any] = None,
     fetcher: Optional[Callable[..., Tuple[pd.DataFrame, List[str]]]] = None,
 ) -> Dict[str, Any]:
-    """
-    Runs the Sector Rotation ETL cycle:
-      1. Ensure sector_daily_ohlcv and sector_rrg_daily tables exist.
-      2. Fetch OHLCV bars (2y on backfill, 1mo on incremental).
-      3. Upsert raw OHLCV into sector_daily_ohlcv.
-      4. Read full OHLCV history from DB to compute accurate EMA-26 & 20d avg volume.
-      5. Upsert computed RRG/momentum rows into sector_rrg_daily.
-    """
+    """Fetches daily OHLCV, computes full-history RRG/momentum, and upserts both tables."""
     if engine is None:
         from common_lib.connectors.postgres import get_postgres_engine
         engine = get_postgres_engine(config)
 
     ensure_sector_tables(engine)
-
-    fetch_fn = fetcher or fetch_all_sector_ohlcv
-    ohlcv_df, failed_symbols = fetch_fn(symbols=ALL_SYMBOLS, backfill=backfill)
-
+    ohlcv_df, failed_symbols = (fetcher or fetch_all_sector_ohlcv)(symbols=ALL_SYMBOLS, backfill=backfill)
     if ohlcv_df.empty:
         return {
             "status": "no_data",
@@ -138,25 +139,13 @@ def run_sector_rotation_sync(
         }
 
     ohlcv_upserted = upsert_sector_ohlcv(engine, ohlcv_df)
-
-    with engine.connect() as conn:
-        history_df = pd.read_sql_query(
-            sa.text(
-                "SELECT symbol, trade_date, open, high, low, close, adj_close, volume "
-                "FROM sector_daily_ohlcv ORDER BY trade_date ASC, symbol ASC"
-            ),
-            conn,
-        )
-
-    rrg_df = compute_sector_rrg_and_momentum(history_df, benchmark=BENCHMARK_SYMBOL)
+    rrg_df = compute_sector_rrg_and_momentum(_load_sector_history_df(engine), benchmark=BENCHMARK_SYMBOL)
     if not backfill and not rrg_df.empty:
-        unique_dates = sorted(rrg_df["trade_date"].unique())
-        recent_dates = set(unique_dates[-30:])
+        recent_dates = set(sorted(rrg_df["trade_date"].unique())[-30:])
         rrg_df = rrg_df[rrg_df["trade_date"].isin(recent_dates)].copy()
 
     rrg_upserted = upsert_sector_rrg(engine, rrg_df)
     latest_date = str(rrg_df["trade_date"].max()) if not rrg_df.empty else None
-
     summary = {
         "status": "ok" if not failed_symbols else "partial",
         "backfill": backfill,
