@@ -35,13 +35,13 @@ def run_daily_incremental(config: Optional[MainConfig] = None) -> int:
             if recs:
                 all_raw_records.extend(recs)
 
+        rows_inserted = 0
         if not all_raw_records:
             logger.info("Zero new flow records detected beyond cutoff date.")
-            return 0
-
-        df_clean = transform.transform_flow_records(all_raw_records)
-        rows_inserted = load.run(config, df_clean, write_mode="upsert")
-        logger.info(f"Incremental flow sync completed. Rows inserted: {rows_inserted}")
+        else:
+            df_clean = transform.transform_flow_records(all_raw_records)
+            rows_inserted = load.run(config, df_clean, write_mode="upsert")
+            logger.info(f"Incremental flow sync completed. Rows inserted: {rows_inserted}")
 
         try:
             raw_oi = extract.extract_oi_changes(config, session=session)
