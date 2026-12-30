@@ -52,6 +52,14 @@ PIPELINE_DAG: Dict[str, Dict[str, Any]] = {
         "timeout_sec": 600,
         "display_name": "Market Confluence Radar",
     },
+    "sector_rotation": {
+        "upstream": [],
+        "runner": "common_lib.sector_rotation.runner:run_sector_rotation_sync",
+        "description": "Fetches daily OHLCV and computes Sector Rotation RRG, returns, and relative volume",
+        "target_tables": ["sector_daily_ohlcv", "sector_rrg_daily"],
+        "timeout_sec": 180,
+        "display_name": "Sector Rotation & RRG",
+    },
 }
 
 _DYNAMIC_DAG_CACHE: Optional[Dict[str, Dict[str, Any]]] = None

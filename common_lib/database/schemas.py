@@ -123,6 +123,42 @@ CREATE TABLE IF NOT EXISTS ticker_semantic_profiles (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_ticker_semantic_emb ON ticker_semantic_profiles USING hnsw (embedding vector_cosine_ops);
+""",
+    "sector_daily_ohlcv": """
+CREATE TABLE IF NOT EXISTS sector_daily_ohlcv (
+    symbol VARCHAR(16) NOT NULL,
+    trade_date DATE NOT NULL,
+    open NUMERIC(12, 4),
+    high NUMERIC(12, 4),
+    low NUMERIC(12, 4),
+    close NUMERIC(12, 4) NOT NULL,
+    adj_close NUMERIC(12, 4) NOT NULL,
+    volume BIGINT NOT NULL DEFAULT 0,
+    source VARCHAR(16) NOT NULL DEFAULT 'yahoo',
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (symbol, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_sector_ohlcv_date ON sector_daily_ohlcv (trade_date DESC, symbol);
+""",
+    "sector_rrg_daily": """
+CREATE TABLE IF NOT EXISTS sector_rrg_daily (
+    symbol VARCHAR(16) NOT NULL,
+    trade_date DATE NOT NULL,
+    benchmark VARCHAR(16) NOT NULL DEFAULT 'SPY',
+    close NUMERIC(12, 4) NOT NULL,
+    rs_ratio NUMERIC(10, 4),
+    rs_momentum NUMERIC(10, 4),
+    quadrant VARCHAR(16),
+    ret_1d NUMERIC(8, 4),
+    ret_3d NUMERIC(8, 4),
+    ret_1w NUMERIC(8, 4),
+    vol_1d_pct NUMERIC(8, 2),
+    vol_3d_pct NUMERIC(8, 2),
+    vol_1w_pct NUMERIC(8, 2),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (symbol, trade_date, benchmark)
+);
+CREATE INDEX IF NOT EXISTS idx_sector_rrg_date ON sector_rrg_daily (trade_date DESC, symbol);
 """
 }
 
